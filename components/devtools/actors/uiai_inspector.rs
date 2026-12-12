@@ -103,7 +103,10 @@ pub fn publish_uiai_inspector_snapshot(
             // password value. The value is not part of computed style in any case.
             let properties = layout.properties[index]
                 .iter()
-                .filter(|property| !(is_password_input && property.key == "attr.value"))
+                .filter(|property| {
+                    !(is_password_input
+                        && matches!(property.key.as_str(), "attr.value" | "input.value" | "value"))
+                })
                 .map(|property| (property.key.clone(), property_value_json(&property.value)))
                 .collect();
             let bounds = absolute.get(index).copied().unwrap_or_default();
