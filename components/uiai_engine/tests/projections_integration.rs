@@ -219,11 +219,13 @@ fn ctrl_f_cross_node_text_and_at15_box_model_use_the_same_snapshot() {
     let _tree = Tree::new(update, true);
 
     // Translation is a text-property patch over the same stable nodes.
+    let stable_ids_before = layout.stable_node_ids.clone();
     let patches = text.apply_translations_to_scene(&mut scene, &[
         TranslationPatch { node_idx: matches[0].node_indices[0], translated_text: "Coffee ".to_owned() },
         TranslationPatch { node_idx: matches[0].node_indices[1], translated_text: "online".to_owned() },
     ]).expect("translation round trip updates existing scene properties");
     assert_eq!(patches.len(), 2);
     let translated = compute_layout_hybrid(&scene, Constraints::new(1024.0, 768.0));
+    assert_eq!(translated.stable_node_ids, stable_ids_before);
     assert_eq!(FlatTextIndex::from_layout(&translated).full_text, "Home\nUIAI Servo\nCoffee online");
 }
