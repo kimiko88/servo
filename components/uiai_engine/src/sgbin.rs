@@ -625,7 +625,7 @@ impl<'a> SceneGraphView<'a> {
             }
         }
 
-        document.check().map_err(|_| SgbinError::InvalidDocument)?;
+        document.check().map_err(|error| SgbinError::InvalidDocument(error.to_string()))?;
         Ok(document)
     }
 
