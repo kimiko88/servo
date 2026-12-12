@@ -25,8 +25,9 @@ use paint_api::rendering_context::RenderingContext;
 use paint_api::viewport_description::ViewportDescription;
 use paint_api::{
     ImageUpdate, PipelineExitSource, SendableFrameTree, SerializableDisplayListPayload,
-    SerializableImageData, UiAiDynamicUpdate, UiAiPaintStream, UiAiResolvedImageKey,
-    UiAiShapedTextRun, WebRenderExternalImageHandlers, WebRenderImageHandlerType, WebViewTrait,
+    SerializableImageData, UiAiDynamicUpdate, UiAiImageKind, UiAiPaintStream,
+    UiAiResolvedImageKey, UiAiShapedTextRun, WebRenderExternalImageHandlers,
+    WebRenderImageHandlerType, WebViewTrait,
 };
 use profile_traits::time::{ProfilerCategory, ProfilerChan};
 use profile_traits::time_profile;
@@ -83,12 +84,13 @@ use crate::uiai_webrender::{
 /// other [`Painter`]s. It's up to the embedder to decide which [`RefreshDriver`]s are associated
 /// with a particular [`RenderingContext`].
 struct CachedUiAiImageKeys {
-    keys: HashMap<u32, ImageKey>,
+    image_keys: HashMap<u32, ImageKey>,
+    path_keys: HashMap<u32, ImageKey>,
 }
 
 impl UiAiImageKeyResolver for CachedUiAiImageKeys {
     fn resolve_image(&mut self, resource_index: u32, _resource_id: &str) -> Option<ImageKey> {
-        self.keys.get(&resource_index).copied()
+        self.image_keys.get(&resource_index).copied()
     }
 
     fn rasterize_path(
@@ -99,7 +101,7 @@ impl UiAiImageKeyResolver for CachedUiAiImageKeys {
     ) -> Option<ImageKey> {
         // Path rasterization is performed once by the resource-side rasterizer;
         // Paint receives the resulting cached ImageKey and never re-rasterizes per frame.
-        self.keys.get(&resource_index).copied()
+        self.path_keys.get(&resource_index).copied()
     }
 }
 
@@ -1102,11 +1104,21 @@ impl Painter {
             })
             .collect();
 
-        let image_keys: HashMap<u32, ImageKey> = image_keys
-            .into_iter()
-            .map(|entry: UiAiResolvedImageKey| (entry.resource_index, entry.image_key))
-            .collect();
-        let mut image_resolver = CachedUiAiImageKeys { keys: image_keys };
+        let mut cached_image_keys = CachedUiAiImageKeys {
+            image_keys: HashMap::new(),
+            path_keys: HashMap::new(),
+        };
+        for entry in image_keys.into_iter() {
+            match entry.kind {
+                UiAiImageKind::Image => {
+                    cached_image_keys.image_keys.insert(entry.resource_index, entry.image_key);
+                },
+                UiAiImageKind::Path => {
+                    cached_image_keys.path_keys.insert(entry.resource_index, entry.image_key);
+                },
+            }
+        }
+        let mut image_resolver = cached_image_keys;
 
         let viewport = LayoutRect::from_origin_and_size(
             LayoutPoint::zero(),
@@ -1144,22 +1156,29 @@ impl Painter {
             first_reflow,
         );
 
-        let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) else {
-            warn!("Could not find WebView for UIAI display list {pipeline_id}");
-            return;
+        let (old_scale, is_root_pipeline) = {
+            let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) else {
+                warn!("Could not find WebView for UIAI display list {pipeline_id}");
+                return;
+            };
+            let old_scale = webview_renderer.device_pixels_per_page_pixel();
+            let is_root_pipeline = Some(wr_pipeline_id) == webview_renderer.root_pipeline_id;
+            let details = webview_renderer.ensure_pipeline_details(wr_pipeline_id);
+            details.install_new_scroll_tree_and_iframes(
+                display_list_info.scroll_tree,
+                display_list_info.iframes,
+            );
+            details.viewport_scale = Some(display_list_info.viewport_details.hidpi_scale_factor);
+            (old_scale, is_root_pipeline)
         };
-        let old_scale = webview_renderer.device_pixels_per_page_pixel();
-        let details = webview_renderer.ensure_pipeline_details(wr_pipeline_id);
-        details.install_new_scroll_tree_and_iframes(
-            display_list_info.scroll_tree,
-            display_list_info.iframes,
-        );
-        details.viewport_scale = Some(display_list_info.viewport_details.hidpi_scale_factor);
 
+        let new_scale = self
+            .webview_renderers
+            .get(&webview_id)
+            .map(WebViewRenderer::device_pixels_per_page_pixel)
+            .unwrap_or(old_scale);
         let mut transaction = Transaction::new();
-        if Some(wr_pipeline_id) == webview_renderer.root_pipeline_id
-            && old_scale != webview_renderer.device_pixels_per_page_pixel()
-        {
+        if is_root_pipeline && old_scale != new_scale {
             self.send_root_pipeline_display_list_in_transaction(&mut transaction);
         }
         transaction.set_display_list(epoch.into(), (wr_pipeline_id, built_display_list));
@@ -1173,7 +1192,11 @@ impl Painter {
         self.send_transaction(transaction);
 
         self.uiai_dynamic_keys.insert(pipeline_id, dynamic_keys);
-        details.display_list_epoch = Some(epoch.into());
+        if let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) {
+            webview_renderer
+                .ensure_pipeline_details(wr_pipeline_id)
+                .display_list_epoch = Some(epoch.into());
+        }
 
         debug!(
             "Committed UIAI WebRender display list for {pipeline_id}: {stats:?}"
