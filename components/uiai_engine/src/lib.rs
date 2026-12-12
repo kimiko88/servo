@@ -41,7 +41,7 @@ pub use paint_emitter::{
 };
 pub use projections::{
     apply_autofill_values, autofill_event_dispatch, build_accesskit_tree_update,
-    extract_form_data, AutofillField, AutofillForm, AutofillFormProjection, AutofillValue,
+    extract_form_data, build_accesskit_subtree_update, AutofillField, AutofillForm, AutofillFormProjection, AutofillValue,
     FlatTextIndex, ProjectionError, SearchMatch, TextBounds, TextNodeSpan,
     TextPropertyPatch, TranslatableUnit, TranslationPatch, UiEvent, UiEventKind,
 };
