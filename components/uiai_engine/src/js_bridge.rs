@@ -83,6 +83,12 @@ pub fn absolute_layout_boxes(layout: &HybridLayoutResult) -> Vec<AbsoluteBox> {
 #[derive(Clone, Debug)]
 enum PendingMutation {
     Signal { signal_index: usize, value: f32 },
+    ClassState {
+        signal_index: usize,
+        value: f32,
+        stable_node_id: u32,
+        property: Property,
+    },
     Property {
         stable_node_id: u32,
         property: Property,
@@ -125,10 +131,11 @@ pub fn flush_cmd_ring(
                     PendingMutation::Signal { .. } => {
                         if command.flags & MUTATION_FLAG_LAYOUT != 0 {
                             layout_required = true;
-                        } else {
+                        } else if command.flags & MUTATION_FLAG_COMPOSITOR != 0 {
                             compositor_dirty = true;
                         }
                     },
+                    PendingMutation::ClassState { .. } => layout_required = true,
                     PendingMutation::Property { dirty, .. } => match dirty {
                         DirtyFlag::LayoutRequired => layout_required = true,
                         DirtyFlag::CompositorOnly => compositor_dirty = true,
@@ -150,6 +157,19 @@ pub fn flush_cmd_ring(
         match mutation {
             PendingMutation::Signal { signal_index, value } => {
                 if shared.set_signal_value(signal_index, value).is_err() {
+                    shared.request_deopt(deopt_reason::INVALID_MUTATION_TARGET);
+                    return DirtyFlag::DeoptRequested;
+                }
+            },
+            PendingMutation::ClassState {
+                signal_index,
+                value,
+                stable_node_id,
+                property,
+            } => {
+                if shared.set_signal_value(signal_index, value).is_err()
+                    || scene.set_property(stable_node_id, property).is_err()
+                {
                     shared.request_deopt(deopt_reason::INVALID_MUTATION_TARGET);
                     return DirtyFlag::DeoptRequested;
                 }
@@ -249,20 +269,15 @@ fn decode_command(
             }
             let enabled = command.arg1 != 0;
             let value = if enabled { 1.0 } else { 0.0 };
-            Ok(Some(PendingMutation::Property {
+            Ok(Some(PendingMutation::ClassState {
+                signal_index,
+                value,
                 stable_node_id: record.stable_node_id,
                 property: Property::new(
                     format!("state.signal.{signal_index}"),
                     PropertyValue::Bool(enabled),
                 ),
-                dirty: DirtyFlag::LayoutRequired,
             }))
-            .and_then(|property| {
-                // The signal value is applied through a separate command to keep
-                // this variant's transaction payload explicit.
-                let _ = value;
-                Ok(property)
-            })
         },
         MutationOpcode::SetWidth | MutationOpcode::SetHeight | MutationOpcode::SetGap => {
             let record = scene
@@ -402,6 +417,8 @@ pub enum InputEventKind {
     KeyDown,
     /// Input value changed.
     Input,
+    /// Form submission.
+    Submit,
 }
 
 /// Event delivery target resolved without DOM string lookup.
@@ -458,7 +475,7 @@ pub fn dispatch_submit(
             return Some(EventDispatch {
                 target_stable_id: *layout.stable_node_ids.get(candidate)?,
                 target_node_index: candidate,
-                kind: InputEventKind::Click,
+                kind: InputEventKind::Submit,
             });
         }
         index = layout.parent_indices.get(candidate).copied().flatten();
@@ -567,7 +584,11 @@ mod tests {
     #[test]
     fn pointer_and_submit_dispatch_resolve_stable_targets() {
         let layout = HybridLayoutResult {
-            boxes: vec![LayoutBox::default(), LayoutBox::default(), LayoutBox::default()],
+            boxes: vec![
+                LayoutBox { x: 0.0, y: 0.0, width: 100.0, height: 100.0 },
+                LayoutBox { x: 0.0, y: 0.0, width: 80.0, height: 80.0 },
+                LayoutBox { x: 0.0, y: 0.0, width: 20.0, height: 20.0 },
+            ],
             stable_node_ids: vec![1, 2, 3],
             parent_indices: vec![None, Some(0), Some(1)],
             z_values: vec![0; 3],
