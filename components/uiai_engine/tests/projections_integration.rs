@@ -1,7 +1,7 @@
 use accesskit_consumer::Tree;
 use uiai_engine::{
-    apply_autofill_values, build_accesskit_tree_update, compute_layout_hybrid,
-    extract_form_data, Constraints, FlatTextIndex, HybridScene, NodeKind, Property,
+    apply_autofill_values, autofill_event_dispatch, build_accesskit_tree_update, compute_layout_hybrid,
+    extract_form_data, Constraints, FlatTextIndex, HybridScene, InputEventKind, NodeKind, Property,
     PropertyValue, ResolvedDocument, SceneGraphView, SceneNode, TranslationPatch,
     AutofillValue,
 };
@@ -135,6 +135,7 @@ fn autofill_projection_and_writeback_round_trip() {
     ).expect("autofill should update existing input");
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].value, "teacher@example.test");
+    assert_eq!(autofill_event_dispatch(&events[0]).kind, InputEventKind::Input);
 
     let refreshed = compute_layout_hybrid(&scene, Constraints::new(1024.0, 768.0));
     assert_eq!(
@@ -146,6 +147,37 @@ fn autofill_projection_and_writeback_round_trip() {
             }),
         Some("teacher@example.test")
     );
+}
+
+#[test]
+fn autofill_rejects_all_targets_before_any_write() {
+    let (_bytes, mut scene, layout) = scene_and_layout();
+    let username_id = extract_form_data(&layout).forms[0].fields[0].stable_node_id;
+    let result = apply_autofill_values(
+        &mut scene,
+        &layout,
+        &[
+            AutofillValue {
+                stable_node_id: username_id,
+                value: "should-not-be-written@example.test".to_owned(),
+            },
+            AutofillValue {
+                stable_node_id: u32::MAX,
+                value: "unknown".to_owned(),
+            },
+        ],
+    );
+    assert!(result.is_err());
+
+    let refreshed = compute_layout_hybrid(&scene, Constraints::new(1024.0, 768.0));
+    let username_index = layout.stable_node_ids.iter().position(|id| *id == username_id).unwrap();
+    let current_value = refreshed.properties[username_index].iter()
+        .find(|property| property.key == "attr.value")
+        .and_then(|property| match &property.value {
+            PropertyValue::String(value) => Some(value.as_str()),
+            _ => None,
+        });
+    assert_eq!(current_value, Some(""));
 }
 
 #[test]
