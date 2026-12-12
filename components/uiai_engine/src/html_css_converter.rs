@@ -782,7 +782,8 @@ fn parse_stylesheet(css: &str, rules: &mut Vec<CssRule>, order: &mut u32, report
             for item in split_top_level(selector, ',') {
                 if item.is_empty() { continue; }
                 if let Some(reason) = unsupported_selector_reason(item) {
-                    report.force_deopt("CSS_UNSUPPORTED_SELECTOR", reason);
+                    let code = if item.contains(":has(") { "CSS_HAS_SELECTOR" } else { "CSS_UNSUPPORTED_SELECTOR" };
+                    report.force_deopt(code, reason);
                     continue;
                 }
                 let this_order = *order;
@@ -975,8 +976,7 @@ fn unsupported_selector_reason(selector: &str) -> Option<&'static str> {
     }
     let supported = [
         "first-child", "last-child", "invalid", "valid", "disabled",
-        "checked", "root", "hover", "focus", "focus-visible", "active",
-        "before", "after",
+        "checked", "root", "before", "after",
     ];
     let chars: Vec<char> = selector.chars().collect();
     let mut index = 0;
