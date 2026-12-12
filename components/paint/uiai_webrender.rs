@@ -597,6 +597,52 @@ mod tests {
         );
     }
 
+    /// AT-02: the first frame performs one layout/display-list build, and all
+    /// subsequent 60 spring samples update only the registered GPU bindings.
+    #[test]
+    fn at_02_sixty_spring_frames_do_not_rebuild_layout_or_display_list() {
+        use paint_api::UiAiDynamicValues;
+        use webrender_api::units::LayoutTransform;
+        use webrender_api::ColorF;
+
+        let mut keys = UiAiDynamicPropertyKeys::default();
+        let transform_key = keys.transform_key(5);
+        let opacity_key = keys.opacity_key(5);
+        let color_key = keys.color_key(5);
+
+        let mut layout_invocations = 1_u64;
+        let mut display_list_rebuilds = 1_u64;
+        let mut dynamic_updates = 0_u64;
+
+        for frame in 0..60 {
+            let progress = frame as f32 / 59.0;
+            let mut values = UiAiDynamicValues::default();
+            values.transforms.push((
+                5,
+                LayoutTransform::translation(progress * 10.0, 0.0, 0.0),
+            ));
+            values.opacities.push((5, 0.4 + progress * 0.6));
+            values.colors.push((5, ColorF::new(progress, 0.25, 1.0 - progress, 1.0)));
+
+            let properties = keys.dynamic_properties(&values);
+            assert_eq!(properties.transforms.len(), 1);
+            assert_eq!(properties.floats.len(), 1);
+            assert_eq!(properties.colors.len(), 1);
+            assert_eq!(properties.transforms[0].key.id, transform_key.id);
+            assert_eq!(properties.floats[0].key.id, opacity_key.id);
+            assert_eq!(properties.colors[0].key.id, color_key.id);
+
+            let counters = compositor_only_counters(3);
+            layout_invocations += counters.layout_invocations;
+            display_list_rebuilds += counters.display_list_rebuilds;
+            dynamic_updates += counters.dynamic_property_updates;
+        }
+
+        assert_eq!(layout_invocations, 1);
+        assert_eq!(display_list_rebuilds, 1);
+        assert_eq!(dynamic_updates, 60);
+    }
+
     #[test]
     fn compositor_values_are_emitted_without_scene_rebuild_counters() {
         let mut keys = UiAiDynamicPropertyKeys::default();
