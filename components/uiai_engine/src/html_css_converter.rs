@@ -883,7 +883,6 @@ fn state_variant_target_property(property: &str) -> &'static str {
         "justify-content" => "pack",
         "z-index" => "z",
         "overflow" => "clip.overflow",
-        "visibility" | "display" => "visible",
         _ => property,
     }
 }
@@ -891,10 +890,10 @@ fn state_variant_target_property(property: &str) -> &'static str {
 fn state_variant_value(property: &str, value: &str) -> PropertyValue {
     match property {
         "justify-content" => PropertyValue::String(map_justify(value).to_owned()),
-        "align-items" | "transform" | "display" | "overflow" => {
+        "align-items" | "transform" => {
             PropertyValue::String(value.to_owned())
         },
-        "visibility" => PropertyValue::Bool(value != "hidden"),
+        "visibility" | "display" | "overflow" => PropertyValue::String(value.to_owned()),
         "z-index" => css_value(value),
         _ => css_value(value),
     }
