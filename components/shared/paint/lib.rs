@@ -120,28 +120,6 @@ pub struct UiAiDynamicValues {
     pub colors: Vec<(u32, ColorF)>,
 }
 
-/// One pre-shaped text run to be emitted by the UIAI WebRender adapter.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct UiAiShapedTextRun {
-    /// Index in PaintStream.resources.text_runs.
-    pub resource_index: u32,
-    /// Servo FontContext-created instance key, registered with WebRender.
-    pub font_instance_key: FontInstanceKey,
-    /// Glyph ids and run-relative positions.
-    pub glyphs: Vec<GlyphInstance>,
-    /// Optional WebRender glyph rasterization options.
-    pub glyph_options: Option<GlyphOptions>,
-}
-
-/// An image/path ImageKey resolved through Servo's existing resource caches.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
-pub struct UiAiResolvedImageKey {
-    /// Index in the appropriate PaintStream resource table.
-    pub resource_index: u32,
-    /// Existing cached WebRender image key.
-    pub image_key: ImageKey,
-}
-
 /// Initial UIAI scene submission. All data is owned/serializable; no FontRef,
 /// image cache handle or other thread-local Servo object crosses this boundary.
 #[derive(Clone, Debug, Deserialize, Serialize)]
