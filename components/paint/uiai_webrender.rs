@@ -21,7 +21,7 @@ use webrender_api::{
     CommonItemProperties, ComplexClipRegion, DisplayListBuilder, DynamicProperties,
     ExtendMode, FilterOp, FontInstanceKey, GlyphOptions, GradientStop, ImageKey,
     ImageRendering, LayoutSideOffsets, MixBlendMode, NormalBorder, PrimitiveFlags,
-    PropertyBinding, PropertyBindingKey, RasterSpace, ReferenceFrameKind,
+    PropertyBinding, PropertyBindingKey, PropertyValue as WrPropertyValue, RasterSpace, ReferenceFrameKind,
     Shadow, SpaceAndClipInfo, SpatialId, SpatialTreeItemKey, StackingContextFlags,
     TransformStyle,
 };
@@ -126,7 +126,7 @@ impl UiAiDynamicPropertyKeys {
             .transforms
             .iter()
             .filter_map(|(node, value)| {
-                self.transforms.get(node).copied().map(|key| key.with(*value))
+                self.transforms.get(node).copied().map(|key| WrPropertyValue { key, value: *value })
             })
             .collect();
         let floats = values
