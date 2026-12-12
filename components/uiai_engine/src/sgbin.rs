@@ -610,16 +610,16 @@ impl<'a> SceneGraphView<'a> {
                 if class_name.contains('.') {
                     continue;
                 }
-                let PropertyValue::SignalRef(signal_index) = property.value else {
+                let PropertyValue::SignalRef(signal_index) = &property.value else {
                     continue;
                 };
-                let Some(signal) = document.signals.get(signal_index as usize) else {
+                let Some(signal) = document.signals.get(*signal_index as usize) else {
                     return Err(SgbinError::OutOfBounds("class state signal"));
                 };
                 document.class_state_map.insert(ClassStateBinding {
                     stable_node_id: node.stable_id,
                     class_name: class_name.to_owned(),
-                    signal_index,
+                    signal_index: *signal_index,
                     enabled: signal.current_value >= 0.5,
                 });
             }
