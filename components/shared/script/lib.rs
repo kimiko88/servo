@@ -53,6 +53,7 @@ use servo_constellation_traits::{
     ScriptToConstellationSender, ScrollStateUpdate, ServiceWorkerState, StructuredSerializedData,
     TargetSnapshotParams, WindowSizeType,
 };
+pub use servo_constellation_traits::{DeoptReason, UiAiPipelineMode};
 use servo_url::{ImmutableOrigin, OriginSnapshot, ServoUrl};
 use storage_traits::StorageThreads;
 use storage_traits::webstorage_thread::WebStorageType;
