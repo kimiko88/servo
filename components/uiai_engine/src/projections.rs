@@ -77,6 +77,8 @@ impl FlatTextIndex {
         let count = layout.properties.len()
             .min(layout.stable_node_ids.len())
             .min(layout.kinds.len())
+            .min(layout.visible.len())
+            .min(layout.parent_indices.len())
             .min(absolute.len());
         let mut result = Self {
             full_text: String::new(),
@@ -84,11 +86,25 @@ impl FlatTextIndex {
             selected_range: None,
             stable_node_ids: layout.stable_node_ids.clone(),
         };
+        // Because the input is effective preorder, each node's nearest block
+        // ancestor is inherited from its already-visited parent. This keeps the
+        // index construction linear rather than walking ancestors per text node.
+        let mut block_owners = vec![None; count];
         let mut previous_block: Option<usize> = None;
 
         for node_idx in 0..count {
             let properties = &layout.properties[node_idx];
-            if layout.kinds[node_idx] == NodeKind::Spacer {
+            let tag = string_property(properties, "tag").unwrap_or_default();
+            let parent_block = layout.parent_indices[node_idx]
+                .and_then(|parent| block_owners.get(parent).copied().flatten());
+            let block_key = if is_block_tag(tag) {
+                Some(node_idx)
+            } else {
+                parent_block
+            };
+            block_owners[node_idx] = block_key;
+
+            if !layout.visible[node_idx] || layout.kinds[node_idx] == NodeKind::Spacer {
                 continue;
             }
             let Some(text) = string_property(properties, "text") else {
@@ -98,7 +114,6 @@ impl FlatTextIndex {
                 continue;
             }
 
-            let block_key = nearest_block_container(node_idx, layout);
             let block_boundary = block_key.is_some() && block_key != previous_block;
             if block_boundary && !result.full_text.is_empty() && !result.full_text.ends_with('\n') {
                 result.full_text.push('\n');
@@ -339,17 +354,6 @@ fn distance_to_bounds(point: (f32, f32), bounds: TextBounds) -> f32 {
 fn is_block_tag(tag: &str) -> bool {
     matches!(tag, "article" | "blockquote" | "div" | "footer" | "form" | "h1" | "h2"
         | "h3" | "h4" | "h5" | "h6" | "header" | "li" | "main" | "nav" | "p" | "pre" | "section")
-}
-
-fn nearest_block_container(index: usize, layout: &HybridLayoutResult) -> Option<usize> {
-    let mut cursor = Some(index);
-    while let Some(node_idx) = cursor {
-        if string_property(layout.properties.get(node_idx)?, "tag").is_some_and(is_block_tag) {
-            return Some(node_idx);
-        }
-        cursor = layout.parent_indices.get(node_idx).copied().flatten();
-    }
-    None
 }
 
 /// Project the effective scene into one native AccessKit tree update.
