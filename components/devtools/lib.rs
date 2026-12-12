@@ -64,6 +64,8 @@ use crate::id::IdMap;
 use crate::network_handler::handle_network_event;
 use crate::protocol::{DevtoolsConnection, JsonPacketStream};
 
+pub use actors::uiai_inspector::{publish_uiai_inspector_snapshot, take_pending_uiai_highlight_ops};
+
 mod actor;
 /// <https://searchfox.org/mozilla-central/source/devtools/server/actors>
 mod actors {
@@ -93,6 +95,7 @@ mod actors {
     pub mod tab;
     pub mod thread;
     pub mod timeline;
+    pub mod uiai_inspector;
     pub mod watcher;
     pub mod worker;
 }
