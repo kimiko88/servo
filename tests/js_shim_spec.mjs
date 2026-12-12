@@ -80,6 +80,7 @@ assertEqual(mem.flagsU32[0], 0, "AT-06 layout flush clears dirty flag");
 
 // AT-13: every unsupported operation sets both deopt shared words.
 {
+const drawer = document.getElementById("drawer");
 function expectTrap(run, reason, label) {
     mem.flagsU32[2] = 0;
     mem.flagsU32[3] = 0;
