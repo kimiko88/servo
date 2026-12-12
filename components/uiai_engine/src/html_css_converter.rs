@@ -647,9 +647,17 @@ fn normalize_sibling_margins(dom: &[DomNode], styles: &mut [ComputedStyle], repo
             && first[1] == first[3]
             && margins.iter().all(|margin| margin == first);
         if uniform && first.iter().any(|value| value != "0" && value != "auto") {
-            styles[parent].insert("gap".to_owned(), first[0].clone());
+            if first[0] != "0" && first[0] != "auto" {
+                styles[parent].insert("row-gap".to_owned(), first[0].clone());
+            }
+            if first[1] != "0" && first[1] != "auto" {
+                styles[parent].insert("column-gap".to_owned(), first[1].clone());
+            }
+            if first[0] == first[1] {
+                styles[parent].insert("gap".to_owned(), first[0].clone());
+            }
             for child in children { remove_margins(&mut styles[child]); }
-            report.approx("MARGIN_TO_GAP", "Uniform sibling margins were normalized to a parent gap.");
+            report.approx("MARGIN_TO_GAP", "Uniform sibling margins were normalized to explicit parent row-gap/column-gap values.");
             continue;
         }
         for (child, margin) in children.into_iter().zip(margins) {
