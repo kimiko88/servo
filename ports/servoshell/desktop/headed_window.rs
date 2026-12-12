@@ -1240,21 +1240,23 @@ impl PlatformWindow for HeadedWindow {
     }
 
     /// Install a complete native UIAI projection after the SGBIN fast-path
-    /// layout pass. This is the single shell ingress for text, accessibility
-    /// and DevTools snapshots; it never consults the DOM or fragment tree.
+    /// layout pass. Pass the accesskit_tree_id from the owning WebView so the
+    /// update replaces its grafted subtree, not the egui root tree.
     #[allow(dead_code)]
     pub(crate) fn install_uiai_scene(
         &self,
         scene: &uiai_engine::HybridScene<'_>,
         layout: &uiai_engine::HybridLayoutResult,
+        webview_tree_id: accesskit::TreeId,
         focused_stable_node_id: Option<u32>,
         signal_values: &[f32],
         dirty_flag: uiai_engine::DirtyFlag,
     ) -> Result<(), uiai_engine::ProjectionError> {
-        let tree_update = uiai_engine::build_accesskit_tree_update(
+        let tree_update = uiai_engine::build_accesskit_subtree_update(
             scene,
             layout,
             focused_stable_node_id,
+            webview_tree_id,
         )?;
         {
             let mut gui = self.gui.borrow_mut();
