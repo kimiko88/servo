@@ -94,6 +94,10 @@ pub enum MutationOpcode {
     SetTransformToken = 7,
     /// Update node visibility.
     SetVisibility = 8,
+    /// Update the text payload of a text/run node.
+    SetText = 9,
+    /// Update the value of a native input control.
+    SetInputValue = 10,
 }
 
 /// Stable, dense interning table for strings and (node_idx, class_name) keys.
