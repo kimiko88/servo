@@ -59,7 +59,7 @@ pub(crate) struct UiAiScriptHost {
     interner: HandleInterner,
     legacy_ids: LegacyIdMap,
     class_bindings: Vec<(u32, String, u32)>,
-    node_info: Vec<(u32, String, String, String, String)>,
+    node_info: Vec<(u32, String, String, String, String, u32)>,
     in_native_call: std::cell::Cell<bool>,
     pending_deopt_reason: std::cell::Cell<u32>,
 }
