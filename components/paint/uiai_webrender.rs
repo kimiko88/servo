@@ -441,7 +441,7 @@ pub fn translate_paint_stream(
                     LayoutPoint::new(operation.bounds[0], operation.bounds[1]),
                     current_spatial,
                     PrimitiveFlags::empty(),
-                    None,
+                    clip_chain,
                     TransformStyle::Flat,
                     MixBlendMode::Normal,
                     &filters,
