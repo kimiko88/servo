@@ -77,15 +77,22 @@ impl UiAiScriptHost {
             .map_err(|error| UiAiScriptHostError::Sgbin(error.to_string()))?;
 
         let (interner, legacy_ids) = build_legacy_handles(&document);
-        let class_bindings = document
-            .class_state_map
-            .entries()
-            .iter()
-            .filter_map(|binding| {
-                let node_index = legacy_ids.by_stable_id(binding.stable_node_id)?;
-                Some((node_index, binding.class_name.clone(), binding.signal_index))
-            })
-            .collect::<Vec<_>>();
+        let mut class_bindings = Vec::new();
+        for binding in document.class_state_map.entries() {
+            if binding.signal_index as usize >= document.signals.len() {
+                return Err(UiAiScriptHostError::InvalidSgbin(format!(
+                    "ClassStateMap signal {} is outside the SignalTable",
+                    binding.signal_index
+                )));
+            }
+            if let Some(node_index) = legacy_ids.by_stable_id(binding.stable_node_id) {
+                class_bindings.push((
+                    node_index,
+                    binding.class_name.clone(),
+                    binding.signal_index,
+                ));
+            }
+        }
         let node_info = document
             .nodes
             .iter()
@@ -232,7 +239,7 @@ fn external_array_buffer(
     let owner = Arc::into_raw(Arc::clone(&host.shared)).cast_mut().cast::<c_void>();
     // SAFETY: contents points into a fixed allocation owned by host.shared. The
     // callback retains a strong Arc ref until SpiderMonkey releases this buffer.
-    unsafe {
+    let array_buffer = unsafe {
         NewExternalArrayBuffer(
             cx,
             byte_length,
@@ -240,7 +247,16 @@ fn external_array_buffer(
             Some(release_shared_bridge) as BufferContentsFreeFunc,
             owner,
         )
+    };
+    if array_buffer.is_null() {
+        // Allocation failed before SpiderMonkey acquired freeUserData ownership.
+        unsafe {
+            drop(Arc::from_raw(
+                owner.cast::<UnsafeCell<SharedBridge>>(),
+            ));
+        }
     }
+    array_buffer
 }
 
 fn define_object_property(
@@ -561,7 +577,6 @@ mod tests {
     use std::ffi::CString;
     use std::mem::size_of;
     use js::context::JSContext;
-    use js::rooted;
     use std::ptr;
 
     use js::jsapi::OnNewGlobalHookOption;
