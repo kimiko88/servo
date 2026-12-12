@@ -53,7 +53,7 @@ pub trait UiAiImageKeyResolver {
 }
 
 /// Stable WebRender property keys used by animated layer/transform PaintOps.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct UiAiDynamicPropertyKeys {
     transforms: HashMap<u32, PropertyBindingKey<LayoutTransform>>,
     floats: HashMap<u32, PropertyBindingKey<f32>>,
