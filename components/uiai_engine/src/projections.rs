@@ -404,7 +404,8 @@ pub fn build_accesskit_tree_update(
 
         // Do not expose clear-text password values to accessibility clients.
         let is_password_input = layout.kinds[index] == NodeKind::Input
-            && string_property(props, "attr.type") == Some("password");
+            && first_string_property(props, &["input.type", "attr.type", "type"])
+                .is_some_and(|value| value.eq_ignore_ascii_case("password"));
         if !is_password_input {
             if layout.kinds[index] == NodeKind::Input {
                 if let Some(value) = string_property(props, "attr.value") {
@@ -425,7 +426,7 @@ pub fn build_accesskit_tree_update(
             y1: f64::from(bounds.y + bounds.h),
         });
 
-        if property_truthy(props, "disabled") || property_truthy(props, "attr.disabled") {
+        if property_truthy(props, "disabled") || property_truthy(props, "input.disabled") || property_truthy(props, "attr.disabled") {
             node.set_disabled();
         }
         if property_truthy(props, "required") || property_truthy(props, "input.required")
@@ -520,13 +521,15 @@ fn accesskit_role(kind: NodeKind, tag: &str, props: &[Property]) -> Role {
         "article" => Role::Article,
         "h1" | "h2" | "h3" | "h4" => Role::Heading,
         "btn" | "button" => Role::Button,
+        "link" | "a" => Role::Link,
         "img" => Role::Image,
         "a" => Role::Link,
         _ => match kind {
             NodeKind::Root => Role::RootWebArea,
             NodeKind::Button => Role::Button,
             NodeKind::Input => {
-                if string_property(props, "input.type").or_else(|| string_property(props, "attr.type")) == Some("checkbox") {
+                if first_string_property(props, &["input.type", "attr.type", "type"])
+                    .is_some_and(|value| value.eq_ignore_ascii_case("checkbox")) {
                     Role::CheckBox
                 } else {
                     Role::TextInput
@@ -598,10 +601,10 @@ pub fn extract_form_data(layout: &HybridLayoutResult) -> AutofillFormProjection 
             form.fields.push(AutofillField {
                 node_idx: input_idx,
                 stable_node_id: layout.stable_node_ids[input_idx],
-                name: string_property(props, "attr.name").unwrap_or_default().to_owned(),
-                kind: first_string_property(props, &["input.type", "attr.type"]).unwrap_or("text").to_owned(),
-                placeholder: string_property(props, "attr.placeholder").unwrap_or_default().to_owned(),
-                required: property_truthy(props, "input.required") || property_truthy(props, "attr.required"),
+                name: first_string_property(props, &["attr.name", "input.name", "name"]).unwrap_or_default().to_owned(),
+                kind: first_string_property(props, &["input.type", "attr.type", "type", "kind"]).unwrap_or("text").to_owned(),
+                placeholder: first_string_property(props, &["attr.placeholder", "input.placeholder", "placeholder"]).unwrap_or_default().to_owned(),
+                required: property_truthy(props, "required") || property_truthy(props, "input.required") || property_truthy(props, "attr.required"),
             });
         }
         projection.forms.push(form);
