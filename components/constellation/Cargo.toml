@@ -27,6 +27,7 @@ webgl = []
 workspace = true
 
 [dependencies]
+uiai_engine = { workspace = true }
 accesskit = { workspace = true }
 backtrace = { workspace = true }
 base64 = { workspace = true }
