@@ -389,8 +389,10 @@ pub fn build_accesskit_tree_update(
         let is_password_input = layout.kinds[index] == NodeKind::Input
             && string_property(props, "attr.type") == Some("password");
         if !is_password_input {
-            if let Some(value) = string_property(props, "attr.value") {
-                if !value.is_empty() { node.set_value(value.to_owned()); }
+            if layout.kinds[index] == NodeKind::Input {
+                if let Some(value) = string_property(props, "attr.value") {
+                    if !value.is_empty() { node.set_value(value.to_owned()); }
+                }
             } else if matches!(layout.kinds[index], NodeKind::Text | NodeKind::Run) {
                 if let Some(value) = string_property(props, "text") {
                     node.set_value(value.to_owned());
@@ -652,7 +654,7 @@ pub fn apply_autofill_values(
         resolved.push((node_idx, dispatch));
     }
 
-    for (value, (node_idx, dispatch)) in values.iter().zip(resolved) {
+    for (value, (_node_idx, dispatch)) in values.iter().zip(resolved) {
         scene.set_property(
             value.stable_node_id,
             Property::new("attr.value", PropertyValue::String(value.value.clone())),
