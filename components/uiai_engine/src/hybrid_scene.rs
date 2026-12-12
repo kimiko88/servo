@@ -4,7 +4,7 @@
 //! edits live in a safe generational slot map and a separate stable-ID patch
 //! table; the immutable snapshot is never modified.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::marker::PhantomData;
 
 use crate::sgbin::{SceneGraphView, SgbinError, SgbinValueRef};
@@ -193,7 +193,7 @@ struct PatchState {
 pub struct HybridScene<'a> {
     base: SceneGraphView<'a>,
     overlays: SlotMap<OverlayId, OverlayNode>,
-    patches: BTreeMap<u32, PatchState>,
+    patches: HashMap<u32, PatchState>,
 }
 
 impl<'a> HybridScene<'a> {
@@ -202,7 +202,7 @@ impl<'a> HybridScene<'a> {
         Self {
             base,
             overlays: SlotMap::default(),
-            patches: BTreeMap::new(),
+            patches: HashMap::new(),
         }
     }
 
