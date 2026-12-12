@@ -48,6 +48,8 @@ mod sharedworker_host;
 mod sharedworker_manager;
 pub mod test;
 mod unminify;
+#[allow(unsafe_code)]
+mod uiai_bindings;
 mod url;
 mod window_named_properties;
 mod xpath;
