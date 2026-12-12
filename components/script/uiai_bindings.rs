@@ -7,7 +7,11 @@
 
 use std::cell::UnsafeCell;
 use std::ffi::{c_void, CString};
+use std::fs::File;
+use std::path::Path;
 use std::sync::Arc;
+
+use memmap2::{Mmap, MmapOptions};
 
 use js::context::JSContext;
 use js::jsapi::{
@@ -24,7 +28,7 @@ use js::jsval::UndefinedValue;
 use uiai_engine::{
     absolute_layout_boxes, build_legacy_handles, compute_layout_hybrid, flush_cmd_ring,
     Constraints, DirtyFlag, HandleInterner, HybridScene, LegacyIdMap, ResolvedDocument,
-    SharedBridge,
+    SharedBridge, SceneGraphView,
 };
 
 /// Errors raised while preparing an opt-in UIAI script host.
@@ -42,6 +46,8 @@ pub(crate) enum UiAiScriptHostError {
     AlreadyInstalled,
     /// SpiderMonkey rejected a global property or native function definition.
     InstallFailed,
+    /// Opening/mapping a persisted SGBIN snapshot failed.
+    SnapshotIo(String),
 }
 
 impl std::fmt::Display for UiAiScriptHostError {
@@ -76,6 +82,62 @@ impl UiAiScriptHost {
         document
             .check()
             .map_err(|error| UiAiScriptHostError::Sgbin(error.to_string()))?;
+        let bytes = document
+            .write_sgbin()
+            .map_err(|error| UiAiScriptHostError::Sgbin(error.to_string()))?;
+        let view = SceneGraphView::parse_owned(bytes)
+            .map_err(|error| UiAiScriptHostError::InvalidSgbin(error.to_string()))?;
+        Self::from_document_and_view(
+            document,
+            view,
+            viewport,
+            mutation_capacity,
+            utf8_bytes_per_command,
+        )
+    }
+
+    /// Open an immutable persisted SGBIN snapshot as a read-only mmap and keep
+    /// that mapping alive inside SceneGraphView for the complete HybridScene
+    /// lifetime. The caller must pass a path from the existing storage partition.
+    pub(crate) fn new_from_mmap(
+        path: &Path,
+        viewport: Constraints,
+        mutation_capacity: usize,
+        utf8_bytes_per_command: usize,
+    ) -> Result<Box<Self>, UiAiScriptHostError> {
+        let file = File::open(path)
+            .map_err(|error| UiAiScriptHostError::SnapshotIo(error.to_string()))?;
+        // SAFETY: the snapshot cache commits immutable files with an atomic rename.
+        // The returned Arc<Mmap> is retained by SceneGraphView; the file can be
+        // closed immediately after mapping and the mapped pages stay valid.
+        let mmap: Arc<Mmap> = Arc::new(
+            unsafe { MmapOptions::new().map(&file) }
+                .map_err(|error| UiAiScriptHostError::SnapshotIo(error.to_string()))?,
+        );
+        let view = SceneGraphView::parse_mmap_owned(mmap)
+            .map_err(|error| UiAiScriptHostError::InvalidSgbin(error.to_string()))?;
+        let document = view
+            .to_resolved_document()
+            .map_err(|error| UiAiScriptHostError::InvalidSgbin(error.to_string()))?;
+        Self::from_document_and_view(
+            document,
+            view,
+            viewport,
+            mutation_capacity,
+            utf8_bytes_per_command,
+        )
+    }
+
+    fn from_document_and_view(
+        document: ResolvedDocument,
+        view: SceneGraphView<'static>,
+        viewport: Constraints,
+        mutation_capacity: usize,
+        utf8_bytes_per_command: usize,
+    ) -> Result<Box<Self>, UiAiScriptHostError> {
+        document
+            .check()
+            .map_err(|error| UiAiScriptHostError::Sgbin(error.to_string()))?;
 
         let (interner, legacy_ids) = build_legacy_handles(&document);
         let mut class_bindings = Vec::new();
@@ -94,8 +156,6 @@ impl UiAiScriptHost {
                 ));
             }
         }
-        // Materialize textContent once at document load in reverse preorder.
-        // No per-read DOM-string traversal or FFI is needed by the legacy shim.
         let mut subtree_text = vec![String::new(); document.nodes.len()];
         for index in (0..document.nodes.len()).rev() {
             if let Some(uiai_engine::PropertyValue::String(text)) =
@@ -140,11 +200,6 @@ impl UiAiScriptHost {
             })
             .collect::<Vec<_>>();
 
-        let bytes = document
-            .write_sgbin()
-            .map_err(|error| UiAiScriptHostError::Sgbin(error.to_string()))?;
-        let view = uiai_engine::SceneGraphView::parse_owned(bytes)
-            .map_err(|error| UiAiScriptHostError::InvalidSgbin(error.to_string()))?;
         let scene = HybridScene::new(view);
         let initial_layout = compute_layout_hybrid(&scene, viewport);
         if let Some(error) = initial_layout.error {
