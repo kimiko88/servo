@@ -93,6 +93,7 @@ use std::mem::replace;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::thread::JoinHandle;
+use std::time::Instant;
 use std::{process, thread};
 
 use accesskit::{ActionRequest, TreeId};
@@ -173,6 +174,7 @@ use servo_constellation_traits::{
     UserContentManagerAction, WindowSizeType, WorkerAnimationFrameTick,
 };
 use servo_url::{Host, ImmutableOrigin, ServoUrl};
+use uiai_engine::{SitePolicy, SitePolicyCache, SitePolicyKey};
 use storage_traits::StorageThreads;
 use storage_traits::cache_storage::CacheStorageThreadMessage;
 use storage_traits::client_storage::ClientStorageThreadMessage;
@@ -362,6 +364,12 @@ pub struct Constellation<STF, SWF> {
     /// Service workers waiting for their state update tasks to complete at step 21 of
     /// <https://w3c.github.io/ServiceWorker/#installation-algorithm>.
     service_workers_pending_update: HashMap<ServiceWorkerId, ServiceWorkerPendingUpdate>,
+
+    /// Shared origin/path UIAI policy cache for every pipeline in this Constellation.
+    site_policy_cache: SitePolicyCache,
+
+    /// Current UIAI mode for active pipelines (never duplicated in Script or Paint).
+    ui_ai_pipeline_modes: HashMap<PipelineId, UiAiPipelineMode>,
 
     /// A factory for creating layouts. This allows customizing the kind
     /// of layout created for a [`Constellation`] and prevents a circular crate
@@ -720,6 +728,8 @@ where
                     shared_worker_owner_activity: Default::default(),
                     shared_worker_has_loading_document: false,
                     service_workers_pending_update: Default::default(),
+                    site_policy_cache: SitePolicyCache::default(),
+                    ui_ai_pipeline_modes: Default::default(),
                     namespace_receiver,
                     namespace_ipc_sender,
                     script_sender: script_ipc_sender,
@@ -1698,6 +1708,33 @@ where
         }
     }
 
+    /// Record a deoptimized UIAI pipeline in the single Constellation-owned site cache.
+    ///
+    /// The pipeline remains a UIAI document: SGBIN is never reinterpreted as HTML.
+    /// The general mode preserves document semantics while leaving the fast subset.
+    fn handle_ui_ai_request_deopt(&mut self, pipeline_id: PipelineId, reason: DeoptReason) {
+        let Some((origin, path)) = self.pipelines.get(&pipeline_id).map(|pipeline| {
+            (
+                pipeline.url.origin().ascii_serialization().into_owned(),
+                pipeline.url.path().to_owned(),
+            )
+        }) else {
+            warn!("Ignoring UIAI deopt for closed pipeline {pipeline_id}");
+            return;
+        };
+
+        self.site_policy_cache.insert(
+            SitePolicyKey::new(origin, path),
+            SitePolicy::PreferUiAiGeneral,
+            Instant::now(),
+        );
+        self.ui_ai_pipeline_modes
+            .insert(pipeline_id, UiAiPipelineMode::UiAiGeneral(reason));
+        warn!(
+            "UIAI pipeline {pipeline_id} left SgbinFastPath and entered UiAiGeneral: {reason:?}"
+        );
+    }
+
     #[servo_tracing::instrument(skip_all)]
     fn handle_request_from_script(
         &mut self,
@@ -1707,6 +1744,15 @@ where
         trace_script_msg!(content, "{source_pipeline_id}: {content:?}");
 
         match content {
+            ScriptToConstellationMessage::UiAiRequestDeopt(requested_pipeline_id, reason) => {
+                if requested_pipeline_id != source_pipeline_id {
+                    warn!(
+                        "Ignoring UIAI deopt request for {requested_pipeline_id} from {source_pipeline_id}"
+                    );
+                    return;
+                }
+                self.handle_ui_ai_request_deopt(source_pipeline_id, reason);
+            },
             ScriptToConstellationMessage::ConnectSharedWorker(request) => {
                 self.connect_shared_worker(webview_id, source_pipeline_id, request);
             },
