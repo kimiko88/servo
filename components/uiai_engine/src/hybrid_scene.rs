@@ -836,7 +836,7 @@ fn read_base_properties(
         "gap", "row-gap", "column-gap", "columns", "grid-template-columns",
         "text", "font-size", "css.font-size", "class", "align", "pack", "display",
         "css.grid-template-columns", "css.grid-template-rows",
-        "z", "clip.overflow", "visible", "transform", "opacity",
+        "z", "clip.overflow", "visible", "visibility", "transform", "opacity",
     ] {
         if let Some(value) = view.property(index, key)? {
             properties.insert(key.to_owned(), value_to_layout(value));
