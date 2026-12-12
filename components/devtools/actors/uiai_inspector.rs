@@ -75,6 +75,14 @@ pub fn publish_uiai_inspector_snapshot(
         .min(layout.properties.len());
     let absolute = absolute_layout_boxes(layout);
     let mut children = vec![Vec::new(); count];
+    let mut effective_visible = vec![false; count];
+
+    for index in 0..count {
+        let parent_visible = layout.parent_indices[index]
+            .map(|parent| effective_visible.get(parent).copied().unwrap_or(false))
+            .unwrap_or(true);
+        effective_visible[index] = parent_visible && layout.visible[index];
+    }
 
     for child in 0..count {
         if let Some(parent) = layout.parent_indices[child] {
@@ -107,7 +115,7 @@ pub fn publish_uiai_inspector_snapshot(
                 kind: format!("{:?}", layout.kinds[index]),
                 parent_stable_node_id,
                 children: children[index].clone(),
-                visible: layout.visible[index],
+                visible: effective_visible[index],
                 bounds: [bounds.x, bounds.y, bounds.w, bounds.h],
                 properties,
             }
