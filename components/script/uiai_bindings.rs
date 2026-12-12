@@ -247,7 +247,7 @@ fn make_legacy_lookup_object(
     host: &UiAiScriptHost,
     kind: u8,
 ) -> Option<*mut JSObject> {
-    rooted!(in(cx) let object = JS_NewPlainObject(cx));
+    rooted!(&in(cx) let object = JS_NewPlainObject(cx));
     if object.get().is_null() {
         return None;
     }
@@ -334,35 +334,35 @@ pub(crate) fn install(
         shared.utf8_scratch.len(),
     );
 
-    rooted!(in(cx) let global = global_object);
-    rooted!(in(cx) let memory = JS_NewPlainObject(cx));
+    rooted!(&in(cx) let global = global_object);
+    rooted!(&in(cx) let memory = JS_NewPlainObject(cx));
     if memory.get().is_null() {
         return false;
     }
 
-    rooted!(in(cx) let layout_buffer = external_array_buffer(cx, host, layout_ptr, layout_bytes));
+    rooted!(&in(cx) let layout_buffer = external_array_buffer(cx, host, layout_ptr, layout_bytes));
     if layout_buffer.get().is_null() { return false; }
-    rooted!(in(cx) let layout_view = JS_NewFloat32ArrayWithBuffer(cx, layout_buffer.handle(), 0, layout_len as i64));
+    rooted!(&in(cx) let layout_view = JS_NewFloat32ArrayWithBuffer(cx, layout_buffer.handle(), 0, layout_len as i64));
     if layout_view.get().is_null() { return false; }
 
-    rooted!(in(cx) let ring_buffer = external_array_buffer(cx, host, ring_ptr, ring_bytes));
+    rooted!(&in(cx) let ring_buffer = external_array_buffer(cx, host, ring_ptr, ring_bytes));
     if ring_buffer.get().is_null() { return false; }
-    rooted!(in(cx) let ring_view = JS_NewUint32ArrayWithBuffer(cx, ring_buffer.handle(), 0, ring_len as i64));
+    rooted!(&in(cx) let ring_view = JS_NewUint32ArrayWithBuffer(cx, ring_buffer.handle(), 0, ring_len as i64));
     if ring_view.get().is_null() { return false; }
 
-    rooted!(in(cx) let flags_buffer = external_array_buffer(cx, host, flags_ptr, flags_bytes));
+    rooted!(&in(cx) let flags_buffer = external_array_buffer(cx, host, flags_ptr, flags_bytes));
     if flags_buffer.get().is_null() { return false; }
-    rooted!(in(cx) let flags_view = JS_NewUint32ArrayWithBuffer(cx, flags_buffer.handle(), 0, 4));
+    rooted!(&in(cx) let flags_view = JS_NewUint32ArrayWithBuffer(cx, flags_buffer.handle(), 0, 4));
     if flags_view.get().is_null() { return false; }
 
-    rooted!(in(cx) let signals_buffer = external_array_buffer(cx, host, signal_ptr, signal_bytes));
+    rooted!(&in(cx) let signals_buffer = external_array_buffer(cx, host, signal_ptr, signal_bytes));
     if signals_buffer.get().is_null() { return false; }
-    rooted!(in(cx) let signals_view = JS_NewFloat32ArrayWithBuffer(cx, signals_buffer.handle(), 0, signal_len as i64));
+    rooted!(&in(cx) let signals_view = JS_NewFloat32ArrayWithBuffer(cx, signals_buffer.handle(), 0, signal_len as i64));
     if signals_view.get().is_null() { return false; }
 
-    rooted!(in(cx) let scratch_buffer = external_array_buffer(cx, host, scratch_ptr, scratch_bytes));
+    rooted!(&in(cx) let scratch_buffer = external_array_buffer(cx, host, scratch_ptr, scratch_bytes));
     if scratch_buffer.get().is_null() { return false; }
-    rooted!(in(cx) let scratch_view = JS_NewUint8ArrayWithBuffer(cx, scratch_buffer.handle(), 0, scratch_len as i64));
+    rooted!(&in(cx) let scratch_view = JS_NewUint8ArrayWithBuffer(cx, scratch_buffer.handle(), 0, scratch_len as i64));
     if scratch_view.get().is_null() { return false; }
 
     if !define_object_property(cx, memory.handle(), b"layoutF32\0", layout_view.handle())
@@ -375,13 +375,13 @@ pub(crate) fn install(
     }
 
     let Some(by_id) = make_legacy_lookup_object(cx, host, 0) else { return false };
-    rooted!(in(cx) let by_id_root = by_id);
+    rooted!(&in(cx) let by_id_root = by_id);
     let Some(by_name) = make_legacy_lookup_object(cx, host, 1) else { return false };
-    rooted!(in(cx) let by_name_root = by_name);
+    rooted!(&in(cx) let by_name_root = by_name);
     let Some(by_ref) = make_legacy_lookup_object(cx, host, 2) else { return false };
-    rooted!(in(cx) let by_ref_root = by_ref);
+    rooted!(&in(cx) let by_ref_root = by_ref);
     let Some(class_bindings) = make_class_bindings_object(cx, host) else { return false };
-    rooted!(in(cx) let class_bindings_root = class_bindings);
+    rooted!(&in(cx) let class_bindings_root = class_bindings);
 
     if !define_object_property(cx, memory.handle(), b"legacyById\0", by_id_root.handle())
         || !define_object_property(cx, memory.handle(), b"legacyByName\0", by_name_root.handle())
@@ -454,7 +454,7 @@ unsafe extern "C" fn sync_flush_fast(
         DirtyFlag::LayoutRequired => 2,
         DirtyFlag::DeoptRequested => 3,
     };
-    args.rval().set_int32(code);
+    args.rval().set(Int32Value(code));
     true
 }
 
