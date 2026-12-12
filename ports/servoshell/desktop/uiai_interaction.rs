@@ -74,7 +74,4 @@ impl UiAiInteraction {
             .unwrap_or_default()
     }
 
-    pub(crate) fn match_bounds(&self) -> Vec<Vec<uiai_engine::TextBounds>> {
-        self.matches.iter().map(|found| found.bounds.clone()).collect()
-    }
 }
