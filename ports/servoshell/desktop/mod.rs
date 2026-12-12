@@ -17,6 +17,7 @@ pub(crate) mod headed_window;
 mod headless_window;
 mod keyutils;
 mod tracing;
+mod uiai_interaction;
 mod webview_widget;
 #[cfg(feature = "webxr")]
 mod webxr;
