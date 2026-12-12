@@ -72,6 +72,8 @@ pub enum DeoptReason {
     UnsupportedComputedStyle,
     /// innerHTML contains a script element.
     InnerHtmlScript,
+    /// textContent replacement would remove a subtree not represented by the legacy shim.
+    TextContentReplacement,
     /// A legacy DOM selector cannot be represented by the pre-interned lookup map.
     UnsupportedSelector,
     /// The JavaScript mutation ring overflowed or contained an invalid command.
