@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::marker::PhantomData;
 
 use crate::sgbin::{SceneGraphView, SgbinError, SgbinValueRef};
-use crate::{NodeKind, Property, PropertyValue, ResolvedDocument};
+use crate::{ClassStateBinding, ClassStateMap, NodeKind, Property, PropertyValue, ResolvedDocument, SceneNode, Signal};
 
 /// A generational identifier for an overlay slot.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -336,6 +336,60 @@ impl<'a> HybridScene<'a> {
         })
     }
 
+    /// Materialize a clean, validated document snapshot of the effective
+    /// base-plus-overlay scene. The caller supplies the live shared signal
+    /// samples and the precompiled class-state identities retained by the host.
+    pub fn snapshot_document(
+        &self,
+        signal_values: &[f32],
+        class_state_map: &ClassStateMap,
+    ) -> Result<ResolvedDocument, LayoutError> {
+        let flat = flatten_effective_scene(self)?;
+        if flat.is_empty() {
+            return Err(LayoutError::InvalidTree);
+        }
+
+        let mut document = ResolvedDocument::new();
+        document.nodes.clear();
+        document.nodes.reserve(flat.len());
+        for node in &flat {
+            document.nodes.push(SceneNode {
+                stable_id: node.stable_id,
+                kind: node.kind,
+                properties: node.snapshot_properties.clone(),
+                children: node.children.clone(),
+            });
+        }
+
+        for index in 0..self.base.signal_count() {
+            let mut signal = self.base.signal(index)?;
+            if let Some(value) = signal_values.get(index) {
+                if !value.is_finite() {
+                    return Err(LayoutError::InvalidTree);
+                }
+                signal.current_value = *value;
+            }
+            document.signals.push(signal);
+        }
+
+        let stable_ids: HashSet<u32> = document.nodes.iter().map(|node| node.stable_id).collect();
+        for binding in class_state_map.entries() {
+            if !stable_ids.contains(&binding.stable_node_id) {
+                continue;
+            }
+            if binding.signal_index as usize >= document.signals.len() {
+                return Err(LayoutError::InvalidTree);
+            }
+            let mut snapshot_binding = binding.clone();
+            snapshot_binding.enabled =
+                document.signals[binding.signal_index as usize].current_value >= 0.5;
+            document.class_state_map.insert(snapshot_binding);
+        }
+
+        document.check().map_err(|_| LayoutError::InvalidTree)?;
+        Ok(document)
+    }
+
     fn require_base_node(&self, stable_id: u32) -> Result<(), LayoutError> {
         for index in 0..self.base.node_count() {
             if self.base.node(index)?.stable_node_id == stable_id {
@@ -470,6 +524,7 @@ struct FlatNode {
     constraints: Constraints,
     rect: LayoutBox,
     subtree_size: usize,
+    snapshot_properties: Vec<Property>,
 }
 
 impl FlatNode {
@@ -488,6 +543,7 @@ impl FlatNode {
             constraints: Constraints::unbounded(),
             rect: LayoutBox::default(),
             subtree_size: 1,
+            snapshot_properties: Vec::new(),
         }
     }
 
@@ -739,17 +795,20 @@ fn flatten_effective_scene(scene: &HybridScene<'_>) -> Result<Vec<FlatNode>, Lay
                 }
                 let node_index = flat.len();
                 let mut properties = read_base_properties(&scene.base, index)?;
+                let mut snapshot_properties = scene.base.properties(index)?;
                 if let Some(patch) = patch {
                     for (key, property) in &patch.properties {
                         properties.insert(key.clone(), layout_value(&property.value));
+                        set_snapshot_property(&mut snapshot_properties, property.clone());
                     }
                 }
-                let node = FlatNode::new(
+                let mut node = FlatNode::new(
                     record.stable_node_id,
                     record.kind,
                     properties,
                     parent,
                 );
+                node.snapshot_properties = snapshot_properties;
                 if let Some(parent) = parent {
                     flat[parent].children.push(node_index);
                 }
@@ -795,7 +854,9 @@ fn flatten_effective_scene(scene: &HybridScene<'_>) -> Result<Vec<FlatNode>, Lay
                     .map(|property| (property.key.clone(), layout_value(&property.value)))
                     .collect();
                 let children = overlay.children.clone();
-                flat.push(FlatNode::new(overlay.stable_id, overlay.kind, properties, parent));
+                let mut node = FlatNode::new(overlay.stable_id, overlay.kind, properties, parent);
+                node.snapshot_properties = overlay.properties.clone();
+                flat.push(node);
                 if let Some(parent) = parent {
                     flat[parent].children.push(node_index);
                 }
@@ -824,6 +885,13 @@ fn flatten_effective_scene(scene: &HybridScene<'_>) -> Result<Vec<FlatNode>, Lay
         return Err(LayoutError::InvalidTree);
     }
     Ok(flat)
+}
+
+fn set_snapshot_property(properties: &mut Vec<Property>, property: Property) {
+    match properties.binary_search_by(|existing| existing.key.cmp(&property.key)) {
+        Ok(index) => properties[index] = property,
+        Err(index) => properties.insert(index, property),
+    }
 }
 
 fn read_base_properties(
