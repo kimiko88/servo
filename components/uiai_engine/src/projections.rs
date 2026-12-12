@@ -759,8 +759,6 @@ fn property_truthy(properties: &[Property], name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Property, PropertyValue};
-
     fn test_layout() -> HybridLayoutResult {
         HybridLayoutResult {
             boxes: vec![
