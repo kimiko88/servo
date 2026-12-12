@@ -429,6 +429,7 @@ fn lower_node(
         for class_name in classes.split_ascii_whitespace().filter(|name| stateful_class(name)) {
             let signal_index = u32::try_from(signals.len()).map_err(|_| ConversionError::TooManyNodes)?;
             signals.push(Signal::constant(1.0));
+            node.set(format!("state.{class_name}"), PropertyValue::SignalRef(signal_index));
             states.push(ClassStateBinding {
                 stable_node_id: node.stable_id,
                 class_name: class_name.to_owned(),
