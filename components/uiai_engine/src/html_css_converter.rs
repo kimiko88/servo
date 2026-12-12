@@ -779,11 +779,12 @@ fn parse_stylesheet(css: &str, rules: &mut Vec<CssRule>, order: &mut u32, report
                 && declarations.iter().any(|d| d.name == "content" && d.value != "none" && d.value != "normal") {
                 report.force_deopt("CSS_GENERATED_CONTENT", "Generated pseudo-element content cannot be lowered losslessly.");
             }
-            if selector.contains(":has(") {
-                report.force_deopt("CSS_HAS_SELECTOR", "The relational :has() selector requires full DOM selector evaluation.");
-            }
             for item in split_top_level(selector, ',') {
                 if item.is_empty() { continue; }
+                if let Some(reason) = unsupported_selector_reason(item) {
+                    report.force_deopt("CSS_UNSUPPORTED_SELECTOR", reason);
+                    continue;
+                }
                 let this_order = *order;
                 *order = order.saturating_add(1);
                 rules.push(CssRule { selector: item.to_owned(), specificity: Specificity::selector(item, this_order), declarations: declarations.clone() });
@@ -907,30 +908,101 @@ fn split_top_level(input: &str, separator: char) -> Vec<&str> {
 }
 
 fn selector_matches(selector: &str, target: usize, dom: &[DomNode]) -> bool {
-    if selector.contains(":has(") { return false; }
+    if selector.contains(":has(") {
+        return false;
+    }
     let tokens: Vec<&str> = selector.split_ascii_whitespace().collect();
-    if tokens.is_empty() { return false; }
-    let mut current = Some(target);
-    for token in tokens.iter().rev() {
-        let Some(index) = current else { return false };
-        if compound_matches(token.trim_matches('>'), index, dom) {
-            current = dom[index].parent;
+    if tokens.is_empty() {
+        return false;
+    }
+    let mut position = tokens.len();
+    let mut ancestor = dom[target].parent;
+    let last = tokens[position - 1];
+    if !compound_matches(last, target, dom) {
+        return false;
+    }
+    position -= 1;
+
+    while position > 0 {
+        let direct_parent = if tokens[position - 1] == ">" {
+            position -= 1;
+            true
         } else {
-            let mut ancestor = dom[index].parent;
-            let mut found = None;
-            while let Some(candidate) = ancestor {
-                if compound_matches(token.trim_matches('>'), candidate, dom) {
-                    found = Some(candidate);
+            false
+        };
+        if position == 0 {
+            return false;
+        }
+        let wanted = tokens[position - 1];
+        position -= 1;
+
+        if direct_parent {
+            let Some(parent) = ancestor else {
+                return false;
+            };
+            if !compound_matches(wanted, parent, dom) {
+                return false;
+            }
+            ancestor = dom[parent].parent;
+        } else {
+            let mut candidate = ancestor;
+            let mut matched = None;
+            while let Some(index) = candidate {
+                if compound_matches(wanted, index, dom) {
+                    matched = Some(index);
                     break;
                 }
-                ancestor = dom[candidate].parent;
+                candidate = dom[index].parent;
             }
-            current = found;
+            let Some(index) = matched else {
+                return false;
+            };
+            ancestor = dom[index].parent;
         }
     }
-    current.is_some()
+    true
 }
 
+fn unsupported_selector_reason(selector: &str) -> Option<&'static str> {
+    if selector.contains(":has(") {
+        return Some("The relational :has() selector requires full DOM selector evaluation and invalidation.");
+    }
+    if selector.contains('+') || selector.contains('~') {
+        return Some("Adjacent and general sibling selector combinators are outside the static matcher subset.");
+    }
+    if ["^=", "$=", "*=", "~=", "|="].iter().any(|operator| selector.contains(operator)) {
+        return Some("Non-equality attribute selector operators are outside the static matcher subset.");
+    }
+    let supported = [
+        "first-child", "last-child", "invalid", "valid", "disabled",
+        "checked", "root", "hover", "focus", "focus-visible", "active",
+        "before", "after",
+    ];
+    let chars: Vec<char> = selector.chars().collect();
+    let mut index = 0;
+    while index < chars.len() {
+        if chars[index] != ':' {
+            index += 1;
+            continue;
+        }
+        index += 1;
+        if chars.get(index) == Some(&':') {
+            index += 1;
+        }
+        let start = index;
+        while index < chars.len() && (chars[index].is_ascii_alphanumeric() || chars[index] == '-') {
+            index += 1;
+        }
+        if start == index {
+            continue;
+        }
+        let name: String = chars[start..index].iter().collect();
+        if !supported.contains(&name.as_str()) {
+            return Some("The selector uses a pseudo-class or pseudo-element not implemented by the static matcher.");
+        }
+    }
+    None
+}
 fn compound_matches(selector: &str, index: usize, dom: &[DomNode]) -> bool {
     let node = &dom[index];
     if node.tag == "#text" { return false; }
