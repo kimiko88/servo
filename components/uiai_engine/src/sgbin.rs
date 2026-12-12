@@ -7,7 +7,9 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::{NodeKind, Property, PropertyValue, ResolvedDocument, Signal};
+use memmap2::Mmap;
+
+use crate::{ClassStateBinding, NodeKind, Property, PropertyValue, ResolvedDocument, SceneNode, Signal};
 
 /// SGBIN v1.1 header size.
 pub const HEADER_BYTES: usize = 64;
@@ -281,6 +283,7 @@ fn encode_value(
 enum SceneBytes<'a> {
     Borrowed(&'a [u8]),
     Owned(Arc<[u8]>),
+    Mapped(Arc<Mmap>),
 }
 
 impl SceneBytes<'_> {
@@ -288,6 +291,7 @@ impl SceneBytes<'_> {
         match self {
             Self::Borrowed(bytes) => bytes,
             Self::Owned(bytes) => bytes.as_ref(),
+            Self::Mapped(bytes) => bytes.as_ref(),
         }
     }
 }
@@ -369,6 +373,14 @@ impl<'a> SceneGraphView<'a> {
     /// safely own its base bytes without a self-referential borrow.
     pub fn parse_owned(bytes: Vec<u8>) -> Result<SceneGraphView<'static>, SgbinError> {
         SceneGraphView::parse_backed(SceneBytes::Owned(Arc::from(bytes)))
+    }
+
+    /// Validate an immutable memory-mapped SGBIN snapshot and retain its mapping.
+    ///
+    /// Mapping must be created by Servo's isolated I/O/FFI boundary; this safe
+    /// method only owns the Arc and validates the mapped bytes.
+    pub fn parse_mmap_owned(mmap: Arc<Mmap>) -> Result<SceneGraphView<'static>, SgbinError> {
+        SceneGraphView::parse_backed(SceneBytes::Mapped(mmap))
     }
 
     fn parse_backed(backing: SceneBytes<'a>) -> Result<Self, SgbinError> {
@@ -563,6 +575,58 @@ impl<'a> SceneGraphView<'a> {
             properties.push(Property::new(key, property_value(value)));
         }
         Ok(properties)
+    }
+
+    /// Materialize a validated SGBIN into the semantic document model.
+    ///
+    /// This is used once when opening a persisted snapshot so LegacyIdMap,
+    /// ClassStateMap and resource handles are built before any UIAI JS code runs.
+    pub fn to_resolved_document(&self) -> Result<ResolvedDocument, SgbinError> {
+        let mut document = ResolvedDocument::new();
+        document.nodes.clear();
+        document.nodes.reserve(self.node_count);
+        for index in 0..self.node_count {
+            let record = self.node(index)?;
+            let mut node = SceneNode::new(record.stable_node_id, record.kind);
+            for property in self.properties(index)? {
+                node.set_property(property);
+            }
+            node.children = self.children(index)?
+                .into_iter()
+                .map(|child| child as usize)
+                .collect();
+            document.nodes.push(node);
+        }
+
+        for index in 0..self.signal_count {
+            document.signals.push(self.signal(index)?);
+        }
+
+        for node in &document.nodes {
+            for property in &node.properties {
+                let Some(class_name) = property.key.strip_prefix("state.") else {
+                    continue;
+                };
+                if class_name.contains('.') {
+                    continue;
+                }
+                let PropertyValue::SignalRef(signal_index) = property.value else {
+                    continue;
+                };
+                let Some(signal) = document.signals.get(signal_index as usize) else {
+                    return Err(SgbinError::OutOfBounds("class state signal"));
+                };
+                document.class_state_map.insert(ClassStateBinding {
+                    stable_node_id: node.stable_id,
+                    class_name: class_name.to_owned(),
+                    signal_index,
+                    enabled: signal.current_value >= 0.5,
+                });
+            }
+        }
+
+        document.check().map_err(|_| SgbinError::InvalidDocument)?;
+        Ok(document)
     }
 
     /// Return a validated signal record by dense index.
