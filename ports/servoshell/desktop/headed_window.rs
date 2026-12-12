@@ -1245,23 +1245,30 @@ impl PlatformWindow for HeadedWindow {
     #[allow(dead_code)]
     pub(crate) fn install_uiai_scene(
         &self,
+        webview_id: WebViewId,
+        webview_tree_id: Option<accesskit::TreeId>,
         scene: &uiai_engine::HybridScene<'_>,
         layout: &uiai_engine::HybridLayoutResult,
-        webview_tree_id: accesskit::TreeId,
         focused_stable_node_id: Option<u32>,
         signal_values: &[f32],
         dirty_flag: uiai_engine::DirtyFlag,
     ) -> Result<(), uiai_engine::ProjectionError> {
-        let tree_update = uiai_engine::build_accesskit_subtree_update(
-            scene,
-            layout,
-            focused_stable_node_id,
-            webview_tree_id,
-        )?;
+        let tree_update = webview_tree_id
+            .map(|tree_id| {
+                uiai_engine::build_accesskit_subtree_update(
+                    scene,
+                    layout,
+                    focused_stable_node_id,
+                    tree_id,
+                )
+            })
+            .transpose()?;
         {
             let mut gui = self.gui.borrow_mut();
-            gui.install_uiai_layout(layout);
-            gui.notify_accessibility_tree_update(tree_update);
+            gui.install_uiai_layout(webview_id, layout);
+            if let Some(tree_update) = tree_update {
+                gui.notify_accessibility_tree_update(tree_update);
+            }
         }
         #[cfg(feature = "devtools")]
         devtools::publish_uiai_inspector_snapshot(layout, signal_values, dirty_flag);
