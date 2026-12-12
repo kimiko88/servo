@@ -127,7 +127,10 @@
 
     function flushBatch() {
         const head = writeHead >>> 0;
-        if (head === (flushedHead >>> 0) && flagsU32[0] === 0 && flagsU32[1] === 0) {
+        // A compositor_dirty bit may remain set after the native renderer
+        // consumed the previous batch. It is not a new JS command batch and
+        // must not cause a second FFI call from an already queued microtask.
+        if (head === (flushedHead >>> 0) && flagsU32[0] === 0) {
             return 0;
         }
         if (typeof global.__uiai_sync_flush_fast !== "function") {
