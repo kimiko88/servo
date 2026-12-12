@@ -4,7 +4,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use uiai_engine::{
     absolute_layout_boxes, compute_layout_hybrid, emit_paint_stream, snapshot_hydrated_scene,
-    ClassStateBinding, Constraints, DeoptReason, DocumentRepresentation, HydratedSnapshotCache,
+    ClassStateBinding, Constraints, DocumentRepresentation, HydratedSnapshotCache,
     HydrationStability, HybridScene, NodeKind, PaintOpcode, PipelineSelectionInput,
     Property, PropertyValue, ResolvedDocument, SceneGraphView, SceneNode, Signal, SitePolicy,
     SitePolicyCache, SitePolicyKey, SnapshotKey, UiAiMode, UiAiModeStateMachine,
@@ -93,6 +93,7 @@ fn at_13_attach_shadow_deopts_to_general_uiai_and_site_policy() {
 fn at_14_post_hydration_snapshot_contains_the_effective_scene() {
     let mut document = simple_document();
     document.signals.push(Signal::constant(1.0));
+    document.nodes[1].set_property(Property::new("state.hydrated", PropertyValue::SignalRef(0)));
     document.class_state_map.insert(ClassStateBinding {
         stable_node_id: 2,
         class_name: "hydrated".into(),
