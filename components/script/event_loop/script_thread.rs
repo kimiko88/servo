@@ -72,7 +72,10 @@ use net_traits::{
     FetchMetadata, FetchResponseMsg, Metadata, NetworkError, ResourceFetchTiming, ResourceThreads,
     ResourceTimingType,
 };
-use paint_api::{CrossProcessPaintApi, PinchZoomInfos, PipelineExitSource};
+use paint_api::{
+    CrossProcessPaintApi, PinchZoomInfos, PipelineExitSource, UiAiDynamicValues,
+    UiAiImageKind, UiAiPaintStream, UiAiResolvedImageKey, UiAiShapedTextRun,
+};
 use percent_encoding::percent_decode;
 use profile_traits::mem::{ProcessReports, ReportsChan, perform_memory_report};
 use profile_traits::time::ProfilerCategory;
@@ -94,6 +97,11 @@ use servo_base::id::{
 };
 use servo_base::threadboost::{BoostAffinity, ThreadPriority};
 use servo_base::{Epoch, generic_channel};
+use uiai_engine::{
+    classify_content_type, compute_layout_hybrid, emit_paint_stream, Constraints, DocumentRepresentation,
+    HybridScene, SceneGraphView,
+};
+use webrender_api::units::{LayoutPoint, LayoutRect, LayoutSize};
 #[cfg(feature = "webgl")]
 use servo_canvas_traits::webgl::WebGLPipeline;
 use servo_config::opts::{self, DiagnosticsLoggingOption};
@@ -324,6 +332,10 @@ pub struct ScriptThread {
 
     /// A list of data pertaining to loads that have not yet received a network response
     incomplete_loads: DomRefCell<Vec<InProgressLoad>>,
+
+    /// Explicit SGBIN navigations whose body is being collected without a Document or Layout.
+    #[no_trace]
+    uiai_pending_loads: DomRefCell<Vec<InProgressLoad>>,
 
     /// A vector containing parser contexts which have not yet been fully processed
     incomplete_parser_contexts: IncompleteParserContexts,
@@ -1021,6 +1033,7 @@ impl ScriptThread {
                     last_render_opportunity_time: Default::default(),
                     window_proxies: Default::default(),
                     incomplete_loads: DomRefCell::new(vec![]),
+                    uiai_pending_loads: DomRefCell::new(vec![]),
                     incomplete_parser_contexts: IncompleteParserContexts(RefCell::new(vec![])),
                     senders,
                     receivers,
@@ -3314,8 +3327,195 @@ impl ScriptThread {
             return None;
         };
 
+        let explicit_uiai_mime = metadata
+            .and_then(|metadata| metadata.content_type.clone())
+            .map(Serde::into_inner)
+            .is_some_and(|mime| {
+                classify_content_type(&mime.to_string()) == DocumentRepresentation::ExplicitSgbin
+            });
+
+        if explicit_uiai_mime {
+            let load = self.incomplete_loads.borrow_mut().remove(idx);
+            if let Some(metadata) = metadata {
+                let _ = self.senders.pipeline_to_constellation_sender.send((
+                    webview_id,
+                    pipeline_id,
+                    ScriptToConstellationMessage::SetFinalUrl(metadata.final_url.clone()),
+                ));
+            }
+            self.uiai_pending_loads.borrow_mut().push(load);
+            return None;
+        }
+
         let load = self.incomplete_loads.borrow_mut().remove(idx);
         metadata.map(|meta| self.load(cx, meta, load, origin, inherited_cookie_url))
+    }
+
+    /// Whether a response was diverted to the explicit SGBIN body collector.
+    pub(crate) fn is_ui_ai_pending_load(&self, pipeline_id: PipelineId) -> bool {
+        self.uiai_pending_loads
+            .borrow()
+            .iter()
+            .any(|load| load.pipeline_id == pipeline_id)
+    }
+
+    /// Abort a failed or invalid explicit SGBIN navigation. It is never
+    /// reinterpreted as text/html or handed to Servo's HTML parser.
+    pub(crate) fn abort_ui_ai_load(&self, pipeline_id: PipelineId) {
+        self.uiai_pending_loads
+            .borrow_mut()
+            .retain(|load| load.pipeline_id != pipeline_id);
+        let webview_id = self
+            .uiai_pending_loads
+            .borrow()
+            .iter()
+            .find(|load| load.pipeline_id == pipeline_id)
+            .map(InProgressLoad::webview_id);
+        if let Some(webview_id) = webview_id {
+            let _ = self.senders.pipeline_to_constellation_sender.send((
+                webview_id,
+                pipeline_id,
+                ScriptToConstellationMessage::AbortLoadUrl,
+            ));
+        }
+    }
+
+    /// Complete an explicit SGBIN navigation without creating a DOM Document,
+    /// StyleSet or servo-layout instance. The immutable blob is validated,
+    /// hybrid layout is computed, text is shaped by Servo FontContext, and the
+    /// resulting flat paint stream is submitted directly to Paint/WebRender.
+    pub(crate) fn finish_ui_ai_load(
+        &self,
+        cx: &mut JSContext,
+        pipeline_id: PipelineId,
+        bytes: Vec<u8>,
+    ) {
+        let load = {
+            let mut pending = self.uiai_pending_loads.borrow_mut();
+            let Some(index) = pending.iter().position(|load| load.pipeline_id == pipeline_id) else {
+                warn!("Ignoring SGBIN body for inactive pipeline {pipeline_id}");
+                return;
+            };
+            pending.remove(index)
+        };
+        let webview_id = load.webview_id();
+        let final_url = load.url_list.last()
+            .map(|url| url.url().clone())
+            .unwrap_or_else(|| load.load_data.url.clone());
+
+        let prerequisites = self.realm_prerequisites(
+            &load.webview_state,
+            pipeline_id,
+            final_url.clone(),
+            load.parent_info.is_some(),
+            load.viewport_details,
+            load.user_content_manager_id,
+        );
+        let font_context = prerequisites.layout_config.font_context.clone();
+        let painter_id = webview_id.into();
+        let viewport_size = load.viewport_details.layout_size();
+        let constraints = Constraints::new(viewport_size.width, viewport_size.height);
+
+        let view = match SceneGraphView::parse_owned(bytes) {
+            Ok(view) => view,
+            Err(error) => {
+                warn!("Rejected invalid SGBIN response for {pipeline_id}: {error}");
+                self.send_ui_ai_abort(webview_id, pipeline_id);
+                return;
+            },
+        };
+        let scene = HybridScene::new(view);
+        let layout = compute_layout_hybrid(&scene, constraints);
+        if let Some(error) = &layout.error {
+            warn!("SGBIN hybrid layout failed for {pipeline_id}: {error:?}");
+            self.send_ui_ai_abort(webview_id, pipeline_id);
+            return;
+        }
+
+        let document = match scene.snapshot_document(&[], &Default::default()) {
+            Ok(document) => document,
+            Err(error) => {
+                warn!("Could not materialize SGBIN document for {pipeline_id}: {error:?}");
+                self.send_ui_ai_abort(webview_id, pipeline_id);
+                return;
+            },
+        };
+        let stream = match emit_paint_stream(&document, &layout) {
+            Ok(stream) => stream,
+            Err(error) => {
+                warn!("Could not emit SGBIN PaintOps for {pipeline_id}: {error}");
+                self.send_ui_ai_abort(webview_id, pipeline_id);
+                return;
+            },
+        };
+
+        // FontContext selects an actual Servo fallback font and shapes each
+        // text run. Image/path resources must be resolved through the image
+        // cache before a display list can be submitted; never fabricate keys.
+        let mut shaped_text = Vec::with_capacity(stream.resources.text_runs.len());
+        for (resource_index, run) in stream.resources.text_runs.iter().enumerate() {
+            let Some(shaped) = font_context.shape_text_for_webrender_default(
+                &run.text,
+                run.font_size,
+                painter_id,
+            ) else {
+                warn!("No Servo font could shape SGBIN text run {resource_index} for {pipeline_id}");
+                self.send_ui_ai_abort(webview_id, pipeline_id);
+                return;
+            };
+            shaped_text.push(UiAiShapedTextRun {
+                resource_index: resource_index as u32,
+                font_instance_key: shaped.font_instance_key,
+                glyphs: shaped.glyphs,
+                glyph_options: Some(shaped.glyph_options),
+            });
+        }
+        if !stream.resources.images.is_empty() || !stream.resources.paths.is_empty() {
+            warn!(
+                "SGBIN pipeline {pipeline_id} contains image/path resources that are not yet resolved by the UIAI image-cache bridge"
+            );
+            self.send_ui_ai_abort(webview_id, pipeline_id);
+            return;
+        }
+
+        let absolute = uiai_engine::absolute_layout_boxes(&layout);
+        let content_width = absolute.iter().map(|rect| rect.x + rect.w).fold(viewport_size.width, f32::max);
+        let content_height = absolute.iter().map(|rect| rect.y + rect.h).fold(viewport_size.height, f32::max);
+        let content_rect = LayoutRect::from_origin_and_size(
+            LayoutPoint::zero(),
+            LayoutSize::new(content_width.max(1.0), content_height.max(1.0)),
+        );
+
+        self.paint_api.send_ui_ai_paint_stream(UiAiPaintStream {
+            webview_id,
+            pipeline_id,
+            epoch: Epoch(1),
+            viewport_details: load.viewport_details,
+            content_rect,
+            stream,
+            shaped_text,
+            image_keys: Vec::<UiAiResolvedImageKey>::new(),
+            dynamic_values: UiAiDynamicValues::default(),
+            first_reflow: true,
+        });
+
+        let _ = self.senders.pipeline_to_constellation_sender.send((
+            webview_id,
+            pipeline_id,
+            ScriptToConstellationMessage::ActivateDocument,
+        ));
+        let _ = cx;
+    }
+
+    fn send_ui_ai_abort(&self, webview_id: WebViewId, pipeline_id: PipelineId) {
+        self.uiai_pending_loads
+            .borrow_mut()
+            .retain(|load| load.pipeline_id != pipeline_id);
+        let _ = self.senders.pipeline_to_constellation_sender.send((
+            webview_id,
+            pipeline_id,
+            ScriptToConstellationMessage::AbortLoadUrl,
+        ));
     }
 
     /// Handles a request for the window title.
