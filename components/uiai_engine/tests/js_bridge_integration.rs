@@ -124,7 +124,7 @@ fn at_06_toggle_menu_updates_drawer_geometry_and_email_input() {
     let email = b"ada@example.test";
     shared.utf8_scratch[..email.len()].copy_from_slice(email);
     shared.write_command(
-        2,
+        1,
         MutationCmd {
             opcode: MutationOpcode::SetInputValue as u16,
             flags: 1,
