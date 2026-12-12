@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::marker::PhantomData;
 
 use crate::sgbin::{SceneGraphView, SgbinError, SgbinValueRef};
-use crate::{ClassStateBinding, ClassStateMap, NodeKind, Property, PropertyValue, ResolvedDocument, SceneNode, Signal};
+use crate::{ClassStateMap, NodeKind, Property, PropertyValue, ResolvedDocument, SceneNode};
 
 /// A generational identifier for an overlay slot.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
