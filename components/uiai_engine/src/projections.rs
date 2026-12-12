@@ -385,11 +385,16 @@ pub fn build_accesskit_tree_update(
             if !label.is_empty() { node.set_label(label); }
         }
 
-        if let Some(value) = string_property(props, "attr.value") {
-            if !value.is_empty() { node.set_value(value.to_owned()); }
-        } else if matches!(layout.kinds[index], NodeKind::Text | NodeKind::Run) {
-            if let Some(value) = string_property(props, "text") {
-                node.set_value(value.to_owned());
+        // Do not expose clear-text password values to accessibility clients.
+        let is_password_input = layout.kinds[index] == NodeKind::Input
+            && string_property(props, "attr.type") == Some("password");
+        if !is_password_input {
+            if let Some(value) = string_property(props, "attr.value") {
+                if !value.is_empty() { node.set_value(value.to_owned()); }
+            } else if matches!(layout.kinds[index], NodeKind::Text | NodeKind::Run) {
+                if let Some(value) = string_property(props, "text") {
+                    node.set_value(value.to_owned());
+                }
             }
         }
 
@@ -408,8 +413,12 @@ pub fn build_accesskit_tree_update(
             || property_truthy(props, "attr.required") {
             node.set_required();
         }
-        if property_truthy(props, "checked") || property_truthy(props, "attr.checked") {
-            node.set_toggled(Toggled::True);
+        if accesskit_role(layout.kinds[index], tag, props) == Role::CheckBox {
+            node.set_toggled(if property_truthy(props, "checked") || property_truthy(props, "attr.checked") {
+                Toggled::True
+            } else {
+                Toggled::False
+            });
         }
         if property_truthy(props, "invalid")
             || string_property(props, "attr.aria-invalid").is_some_and(|value| value == "true") {
@@ -612,25 +621,45 @@ pub fn apply_autofill_values(
     layout: &HybridLayoutResult,
     values: &[AutofillValue],
 ) -> Result<Vec<UiEvent>, ProjectionError> {
-    let mut events = Vec::with_capacity(values.len());
     let mut seen = HashSet::new();
+    let mut events = Vec::with_capacity(values.len());
+    let mut resolved = Vec::with_capacity(values.len());
+
+    // Preflight every target before mutating the scene, so an invalid later
+    // field cannot leave earlier form fields partially filled.
     for value in values {
         if !seen.insert(value.stable_node_id) {
             return Err(ProjectionError::DuplicateAutofillTarget(value.stable_node_id));
         }
-        let node_idx = layout.stable_node_ids.iter().position(|id| *id == value.stable_node_id)
+        let node_idx = layout.stable_node_ids.iter()
+            .position(|id| *id == value.stable_node_id)
             .ok_or(ProjectionError::UnknownAutofillTarget(value.stable_node_id))?;
         if layout.kinds.get(node_idx) != Some(&NodeKind::Input)
-            || layout.visible.get(node_idx) == Some(&false) {
+            || layout.visible.get(node_idx) != Some(&true) {
             return Err(ProjectionError::NotAnAutofillInput(value.stable_node_id));
         }
+        let base_node_exists = (0..scene.base().node_count()).any(|index| {
+            scene.base().node(index).is_ok_and(|node| node.stable_node_id == value.stable_node_id)
+        });
+        if !base_node_exists {
+            return Err(ProjectionError::UnknownAutofillTarget(value.stable_node_id));
+        }
+        let dispatch = crate::js_bridge::dispatch_input_event(
+            layout,
+            node_idx,
+            InputEventKind::Input,
+        ).ok_or(ProjectionError::NotAnAutofillInput(value.stable_node_id))?;
+        resolved.push((node_idx, dispatch));
+    }
+
+    for (value, (node_idx, dispatch)) in values.iter().zip(resolved) {
         scene.set_property(
             value.stable_node_id,
             Property::new("attr.value", PropertyValue::String(value.value.clone())),
         ).map_err(|_| ProjectionError::ScenePatchFailed(value.stable_node_id))?;
         events.push(UiEvent {
-            target_node_index: node_idx,
-            target_stable_node_id: value.stable_node_id,
+            target_node_index: dispatch.target_node_index,
+            target_stable_node_id: dispatch.target_stable_id,
             kind: UiEventKind::Input,
             value: value.value.clone(),
         });
