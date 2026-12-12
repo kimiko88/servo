@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    ClassStateMap, ConversionReport, HybridScene, ResolvedDocument, SceneGraphView, SgbinError,
+    ClassStateMap, ConversionReport, HybridScene, SceneGraphView, SgbinError,
 };
 
 /// Site-policy entries expire after seven days.
@@ -496,7 +496,7 @@ mod tests {
         POST_HYDRATION_STABILITY, SITE_POLICY_TTL, snapshot_hydrated_scene,
     };
     use crate::{
-        ClassStateBinding, Constraints, HybridScene, NodeKind, Property, PropertyValue,
+        ClassStateBinding, HybridScene, NodeKind, Property, PropertyValue,
         ResolvedDocument, SceneGraphView, SceneNode, Signal,
     };
     use std::fs;
