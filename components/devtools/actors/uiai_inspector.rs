@@ -381,7 +381,7 @@ mod tests {
     }
 
     fn message(value: Value) -> Map<String, Value> {
-        value.as_object().cloned().unwrap()
+        value.as_object().cloned().unwrap_or_default()
     }
 
     #[test]
@@ -462,7 +462,7 @@ mod tests {
         let reply = dispatch_inspector_command("actor", "highlight", &message(json!({"nodeId": 12})), &mut state).unwrap();
         assert_eq!(reply["queued"], json!(true));
         assert_eq!(state.pending_highlight_ops.len(), 1);
-        assert_eq!(state.pending_highlight_ops[0].kind().unwrap(), PaintOpcode::DrawRect);
+        assert_eq!(state.pending_highlight_ops[0].kind().ok(), Some(PaintOpcode::DrawRect));
     }
 
     #[test]
