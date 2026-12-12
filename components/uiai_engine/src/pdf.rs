@@ -72,13 +72,14 @@ pub fn emit_paint_stream_pdf(stream: &PaintStream) -> Result<Vec<u8>, PdfError> 
     emit_paginated_pdf_pages(&stream.ops, &stream.resources)
 }
 
-fn paginate_ops(ops: &[PaintOp]) -> Result<Vec<Vec<PaintOp>>, PdfError> {
-    // Scope operations are not assigned to a page by their own coordinates.
-    // Instead, each page gets a balanced copy of the scopes active around the
-    // drawing operations that belong to that page.
+fn paginate_ops(ops: &[PaintOp]) -> Vec<Vec<PaintOp>> {
+    // Determine the page count from the vertical extent of actual drawing
+    // operations. Structural pushes/pops are replayed on every page so every
+    // page receives a balanced PDF graphics-state stack, even when a UIAI
+    // layer, transform or clip encloses content on more than one page.
     let mut page_count = 1_usize;
     for operation in ops {
-        let kind = operation.kind()?;
+        let kind = operation.kind().unwrap_or(PaintOpcode::DrawRect);
         if matches!(
             kind,
             PaintOpcode::PushLayer
@@ -90,96 +91,48 @@ fn paginate_ops(ops: &[PaintOp]) -> Result<Vec<Vec<PaintOp>>, PdfError> {
         ) {
             continue;
         }
-
-        let top_pt = operation.bounds[1].max(0.0) * CSS_PX_TO_PT;
-        if !top_pt.is_finite() {
-            return Err(PdfError::TooManyPages);
-        }
-        let page_number = (top_pt / A4_HEIGHT_PT).floor();
-        if page_number >= MAX_PDF_PAGES as f32 {
-            return Err(PdfError::TooManyPages);
-        }
-        page_count = page_count.max(page_number as usize + 1);
+        let top = operation.bounds[1].max(0.0) * CSS_PX_TO_PT;
+        let bottom = (operation.bounds[1] + operation.bounds[3]).max(0.0) * CSS_PX_TO_PT;
+        let first = (top / A4_HEIGHT_PT).floor() as usize;
+        let last = (bottom.max(top + 0.001) / A4_HEIGHT_PT).floor() as usize;
+        page_count = page_count.max(last.saturating_add(1)).max(first.saturating_add(1));
     }
 
-    let mut pages = vec![Vec::new(); page_count];
-    let mut active_scopes: Vec<(usize, PaintOp)> = Vec::new();
-    let mut page_scopes: Vec<Vec<(usize, PaintOp)>> = vec![Vec::new(); page_count];
-
-    for (operation_index, operation) in ops.iter().enumerate() {
-        let kind = operation.kind()?;
-        match kind {
-            PaintOpcode::PushLayer
-            | PaintOpcode::PushTransform
-            | PaintOpcode::PushClip => {
-                active_scopes.push((operation_index, *operation));
-            },
-            PaintOpcode::PopLayer | PaintOpcode::PopTransform | PaintOpcode::PopClip => {
-                let expected_push = match kind {
-                    PaintOpcode::PopLayer => PaintOpcode::PushLayer,
-                    PaintOpcode::PopTransform => PaintOpcode::PushTransform,
-                    PaintOpcode::PopClip => PaintOpcode::PushClip,
-                    _ => unreachable!(),
-                };
-                if active_scopes
-                    .last()
-                    .and_then(|(_, push)| push.kind().ok())
-                    != Some(expected_push)
-                {
-                    return Err(PdfError::InvalidResource("unbalanced paint scope"));
-                }
-                active_scopes.pop();
-            },
-            _ => {
-                let top_pt = operation.bounds[1].max(0.0) * CSS_PX_TO_PT;
-                let page_index = (top_pt / A4_HEIGHT_PT).floor() as usize;
-                let page_open_scopes = &mut page_scopes[page_index];
-
-                // Keep the longest shared prefix of the source scope stack and
-                // this page's currently open scope stack. Close scopes that
-                // ended in the source stream, then open scopes that span into
-                // this page. The source stream remains in original paint order.
-                let common_prefix = page_open_scopes
-                    .iter()
-                    .zip(active_scopes.iter())
-                    .take_while(|((page_index, _), (active_index, _))| {
-                        page_index == active_index
-                    })
-                    .count();
-
-                while page_open_scopes.len() > common_prefix {
-                    let (_, push) = page_open_scopes.pop().expect("scope length checked");
-                    pages[page_index].push(scope_pop_for(push)?);
-                }
-                for scope in active_scopes.iter().skip(common_prefix) {
-                    pages[page_index].push(scope.1);
-                    page_open_scopes.push(*scope);
-                }
-                pages[page_index].push(*operation);
-            },
-        }
-    }
-
-    // Every page must have a self-contained graphics state. This is required
-    // when a transform/layer/clip in the original stream spans a page break.
+    let mut pages = Vec::with_capacity(page_count);
     for page_index in 0..page_count {
-        while let Some((_, push)) = page_scopes[page_index].pop() {
-            pages[page_index].push(scope_pop_for(push)?);
+        let page_top = page_index as f32 * A4_HEIGHT_PT;
+        let page_bottom = page_top + A4_HEIGHT_PT;
+        let mut page = Vec::new();
+        for operation in ops {
+            let kind = operation.kind().unwrap_or(PaintOpcode::DrawRect);
+            if matches!(
+                kind,
+                PaintOpcode::PushLayer
+                    | PaintOpcode::PopLayer
+                    | PaintOpcode::PushTransform
+                    | PaintOpcode::PopTransform
+                    | PaintOpcode::PushClip
+                    | PaintOpcode::PopClip
+            ) {
+                page.push(*operation);
+                continue;
+            }
+
+            let top = operation.bounds[1] * CSS_PX_TO_PT;
+            let bottom = (operation.bounds[1] + operation.bounds[3]) * CSS_PX_TO_PT;
+            let zero_height = operation.bounds[3] <= 0.0;
+            let intersects = if zero_height {
+                top >= page_top && top < page_bottom
+            } else {
+                bottom > page_top && top < page_bottom
+            };
+            if intersects {
+                page.push(*operation);
+            }
         }
+        pages.push(page);
     }
-
-    Ok(pages)
-}
-
-fn scope_pop_for(push: PaintOp) -> Result<PaintOp, PdfError> {
-    let mut pop = push;
-    pop.opcode = match push.kind()? {
-        PaintOpcode::PushLayer => PaintOpcode::PopLayer as u32,
-        PaintOpcode::PushTransform => PaintOpcode::PopTransform as u32,
-        PaintOpcode::PushClip => PaintOpcode::PopClip as u32,
-        _ => return Err(PdfError::InvalidResource("expected paint scope push")),
-    };
-    Ok(pop)
+    pages
 }
 
 #[derive(Default)]
@@ -456,7 +409,7 @@ fn emit_page_content(
                     let c = f32::from_bits(operation.data[2]);
                     let d = f32::from_bits(operation.data[3]);
                     let e = f32::from_bits(operation.data[4]) * CSS_PX_TO_PT;
-                    let f = f32::from_bits(operation.data[5]) * CSS_PX_TO_PT;
+                    let f = f32::from_bits(operation.data[5]) * CSS_PX_TO_PT - page_origin;
                     let _ = writeln!(output, "{a:.6} {b:.6} {c:.6} {d:.6} {e:.6} {f:.6} cm");
                 }
             },
