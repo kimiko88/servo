@@ -296,8 +296,8 @@ fn decode_command(
                 "width", "height", "min-width", "min-height", "max-width", "max-height",
                 "gap", "row-gap", "column-gap", "padding", "padding-top", "padding-right",
                 "padding-bottom", "padding-left", "opacity", "transform", "display",
-                "visibility", "z-index", "position", "top", "right", "bottom", "left",
-                "align-items", "justify-content", "overflow",
+                "visibility", "z", "position", "top", "right", "bottom", "left",
+                "align", "pack", "clip.overflow",
             ] {
                 let variant_key = format!(
                     "state.{class_name}.{property_name}.{}",
