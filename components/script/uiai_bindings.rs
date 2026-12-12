@@ -94,6 +94,22 @@ impl UiAiScriptHost {
                 ));
             }
         }
+        // Materialize textContent once at document load in reverse preorder.
+        // No per-read DOM-string traversal or FFI is needed by the legacy shim.
+        let mut subtree_text = vec![String::new(); document.nodes.len()];
+        for index in (0..document.nodes.len()).rev() {
+            if let Some(uiai_engine::PropertyValue::String(text)) =
+                document.nodes[index].property("text")
+            {
+                subtree_text[index].push_str(text);
+            }
+            for child in &document.nodes[index].children {
+                if let Some(child_text) = subtree_text.get(*child) {
+                    let child_text = child_text.clone();
+                    subtree_text[index].push_str(&child_text);
+                }
+            }
+        }
         let node_info = document
             .nodes
             .iter()
@@ -107,8 +123,9 @@ impl UiAiScriptHost {
                     index as u32,
                     read("tag"),
                     read("class"),
-                    read("text"),
+                    subtree_text[index].clone(),
                     read("attr.value"),
+                    node.children.len() as u32,
                 )
             })
             .collect::<Vec<_>>();
@@ -374,7 +391,7 @@ fn make_node_info_object(cx: &mut JSContext, host: &UiAiScriptHost) -> Option<*m
         return None;
     }
 
-    for (node_index, tag, classes, text, value) in &host.node_info {
+    for (node_index, tag, classes, text, value, child_count) in &host.node_info {
         let node_key = CString::new(node_index.to_string()).ok()?;
         rooted!(&in(cx) let record = JS_NewPlainObject(cx));
         if record.get().is_null() {
@@ -394,6 +411,14 @@ fn make_node_info_object(cx: &mut JSContext, host: &UiAiScriptHost) -> Option<*m
             ) {
                 return None;
             }
+        }
+        if !define_index_property(
+            cx,
+            record.handle(),
+            &CString::new("childCount").ok()?,
+            *child_count,
+        ) {
+            return None;
         }
         if !define_object_property(
             cx,
