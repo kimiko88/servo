@@ -13,11 +13,11 @@ use js::context::JSContext;
 use js::jsapi::{
     BufferContentsFreeFunc, CallArgs, DefineFunctionWithReserved,
     JSContext as RawJSContext, JS_DefineProperty, JS_DefineProperty3,
-    JS_NewFloat32ArrayWithBuffer, JS_NewPlainObject, JS_NewUint32ArrayWithBuffer,
+    JS_NewFloat32ArrayWithBuffer, JS_NewPlainObject, JS_NewStringCopyZ, JS_NewUint32ArrayWithBuffer,
     JS_NewUint8ArrayWithBuffer, JSObject, NewExternalArrayBuffer, Value, JSPROP_ENUMERATE,
 };
 use js::jsapi::js::{GetFunctionNativeReserved, SetFunctionNativeReserved};
-use js::jsval::{Int32Value, PrivateValue};
+use js::jsval::{Int32Value, PrivateValue, StringValue};
 use js::rust::HandleObject;
 
 use uiai_engine::{
@@ -58,6 +58,7 @@ pub(crate) struct UiAiScriptHost {
     interner: HandleInterner,
     legacy_ids: LegacyIdMap,
     class_bindings: Vec<(u32, String, u32)>,
+    node_info: Vec<(u32, String, String, String, String)>,
     in_native_call: std::cell::Cell<bool>,
 }
 
@@ -82,6 +83,24 @@ impl UiAiScriptHost {
             .filter_map(|binding| {
                 let node_index = legacy_ids.by_stable_id(binding.stable_node_id)?;
                 Some((node_index, binding.class_name.clone(), binding.signal_index))
+            })
+            .collect::<Vec<_>>();
+        let node_info = document
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(index, node)| {
+                let read = |key: &str| match node.property(key) {
+                    Some(uiai_engine::PropertyValue::String(value)) => value.clone(),
+                    _ => String::new(),
+                };
+                (
+                    index as u32,
+                    read("tag"),
+                    read("class"),
+                    read("text"),
+                    read("attr.value"),
+                )
             })
             .collect::<Vec<_>>();
 
@@ -133,6 +152,7 @@ impl UiAiScriptHost {
             interner,
             legacy_ids,
             class_bindings,
+            node_info,
             in_native_call: std::cell::Cell::new(false),
         }))
     }
@@ -284,6 +304,65 @@ fn make_legacy_lookup_object(
     Some(object.get())
 }
 
+fn define_string_property(
+    cx: &mut JSContext,
+    object: HandleObject,
+    name: &CString,
+    value: &str,
+) -> bool {
+    let Ok(value) = CString::new(value) else {
+        return false;
+    };
+    rooted!(&in(cx) let js_string = JS_NewStringCopyZ(cx, value.as_ptr()));
+    if js_string.get().is_null() {
+        return false;
+    }
+    rooted!(&in(cx) let js_value = StringValue(js_string.get()));
+    // SAFETY: the property key and JS string value are rooted for this call.
+    unsafe {
+        JS_DefineProperty(cx, object, name.as_ptr(), js_value.handle(), JSPROP_ENUMERATE)
+    }
+}
+
+fn make_node_info_object(cx: &mut JSContext, host: &UiAiScriptHost) -> Option<*mut JSObject> {
+    rooted!(&in(cx) let node_info = JS_NewPlainObject(cx));
+    if node_info.get().is_null() {
+        return None;
+    }
+
+    for (node_index, tag, classes, text, value) in &host.node_info {
+        let node_key = CString::new(node_index.to_string()).ok()?;
+        rooted!(&in(cx) let record = JS_NewPlainObject(cx));
+        if record.get().is_null() {
+            return None;
+        }
+        for (key, value) in [
+            ("tag", tag),
+            ("className", classes),
+            ("textContent", text),
+            ("value", value),
+        ] {
+            if !define_string_property(
+                cx,
+                record.handle(),
+                &CString::new(key).ok()?,
+                value,
+            ) {
+                return None;
+            }
+        }
+        if !define_object_property(
+            cx,
+            node_info.handle(),
+            node_key.as_bytes_with_nul(),
+            record.handle(),
+        ) {
+            return None;
+        }
+    }
+    Some(node_info.get())
+}
+
 fn make_class_bindings_object(cx: &mut JSContext, host: &UiAiScriptHost) -> Option<*mut JSObject> {
     rooted!(&in(cx) let bindings = JS_NewPlainObject(cx));
     if bindings.get().is_null() {
@@ -382,11 +461,14 @@ pub(crate) fn install(
     rooted!(&in(cx) let by_ref_root = by_ref);
     let Some(class_bindings) = make_class_bindings_object(cx, host) else { return false };
     rooted!(&in(cx) let class_bindings_root = class_bindings);
+    let Some(node_info) = make_node_info_object(cx, host) else { return false };
+    rooted!(&in(cx) let node_info_root = node_info);
 
     if !define_object_property(cx, memory.handle(), b"legacyById\0", by_id_root.handle())
         || !define_object_property(cx, memory.handle(), b"legacyByName\0", by_name_root.handle())
         || !define_object_property(cx, memory.handle(), b"legacyByRef\0", by_ref_root.handle())
         || !define_object_property(cx, memory.handle(), b"classBindings\0", class_bindings_root.handle())
+        || !define_object_property(cx, memory.handle(), b"nodeInfo\0", node_info_root.handle())
         || !define_object_property(cx, global.handle(), b"__uiai_mem\0", memory.handle())
     {
         return false;
