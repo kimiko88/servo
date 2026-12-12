@@ -460,15 +460,18 @@ pub fn translate_paint_stream(
                 builder.pop_stacking_context();
             },
             PaintOpcode::PushTransform => {
+                let [a, b, c, d, e, f] = transform_from_paint_op(operation);
+                let fallback = LayoutTransform::new(
+                    a, b, 0.0, 0.0,
+                    c, d, 0.0, 0.0,
+                    0.0, 0.0, 1.0, 0.0,
+                    e, f, 0.0, 1.0,
+                );
                 let transform = if operation.flags & ANIMATED_LAYER != 0 {
                     let key = dynamic_keys.transform_key(operation.node_idx);
-                    PropertyBinding::Binding(key, LayoutTransform::identity())
+                    PropertyBinding::Binding(key, fallback)
                 } else {
-                    PropertyBinding::Value(LayoutTransform::translation(
-                        operation.bounds[0],
-                        operation.bounds[1],
-                        0.0,
-                    ))
+                    PropertyBinding::Value(fallback)
                 };
                 let next_spatial = builder.push_reference_frame(
                     LayoutPoint::zero(),
@@ -530,6 +533,17 @@ pub fn translate_paint_stream(
     }
 
     Ok(stats)
+}
+
+fn transform_from_paint_op(operation: &PaintOp) -> [f32; 6] {
+    [
+        f32::from_bits(operation.data[0]),
+        f32::from_bits(operation.data[1]),
+        f32::from_bits(operation.data[2]),
+        f32::from_bits(operation.data[3]),
+        f32::from_bits(operation.data[4]),
+        f32::from_bits(operation.data[5]),
+    ]
 }
 
 fn op_rect(operation: &PaintOp) -> LayoutRect {
