@@ -23,6 +23,7 @@ use crate::actors::performance::PerformanceActor;
 use crate::actors::preference::PreferenceActor;
 use crate::actors::process::{ProcessActor, ProcessActorMsg};
 use crate::actors::tab::{TabDescriptorActor, TabDescriptorActorMsg};
+use crate::actors::uiai_inspector::UiAiInspectorActor;
 use crate::actors::worker::{WorkerTargetActor, WorkerTargetActorMsg};
 use crate::protocol::{ActorDescription, ClientRequest};
 use crate::{EmptyReplyMsg, StreamId};
@@ -81,6 +82,7 @@ struct GlobalActors {
     device_actor: String,
     perf_actor: String,
     preference_actor: String,
+    uiai_inspector_actor: String,
     // Not implemented in Servo
     // addons_actor
     // heap_snapshot_file_actor
@@ -376,6 +378,7 @@ impl RootActor {
         let device_actor = DeviceActor::register(registry);
         let performance_actor = PerformanceActor::register(registry);
         let preference_actor = PreferenceActor::register(registry);
+        let uiai_inspector_actor = UiAiInspectorActor::register(registry);
 
         // Process descriptor
         let process_actor = ProcessActor::register(registry);
@@ -388,6 +391,7 @@ impl RootActor {
                 device_actor: device_actor.name().into(),
                 perf_actor: performance_actor.name().into(),
                 preference_actor: preference_actor.name().into(),
+                uiai_inspector_actor: uiai_inspector_actor.name().into(),
             },
             process_name: process_actor.name().into(),
             active_tab: AtomicRefCell::new(None),
