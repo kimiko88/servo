@@ -449,6 +449,15 @@ impl SharedBridge {
         self.layout_boxes.get(index).copied()
     }
 
+    /// Read one UTF-8 transfer slice without allocating. The returned borrow
+    /// is scoped to the current flush and must not be stored beyond it.
+    pub fn utf8_slice(&self, offset: u32, length: u32) -> Result<&str, RingError> {
+        let start = offset as usize;
+        let end = start.checked_add(length as usize).ok_or(RingError::Utf8OutOfBounds)?;
+        let bytes = self.utf8_scratch.get(start..end).ok_or(RingError::Utf8OutOfBounds)?;
+        std::str::from_utf8(bytes).map_err(|_| RingError::InvalidUtf8)
+    }
+
     /// Write a boolean/numeric signal sample after range validation.
     pub fn set_signal_value(&mut self, index: usize, value: f32) -> Result<(), RingError> {
         if !value.is_finite() {
@@ -476,6 +485,10 @@ pub enum RingError {
     LayoutOutOfBounds(usize),
     /// The ring contained an opcode not supported by this bridge version.
     UnknownOpcode(u16),
+    /// A UTF-8 scratch range was outside the fixed buffer.
+    Utf8OutOfBounds,
+    /// A transfer slice was not valid UTF-8.
+    InvalidUtf8,
 }
 
 impl std::fmt::Display for RingError {
