@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use js::context::JSContext;
 use js::jsapi::{
-    BufferContentsFreeFunc, CallArgs, DefineFunctionWithReserved,
+    CallArgs, DefineFunctionWithReserved,
     JSContext as RawJSContext, JS_DefineProperty, JS_DefineProperty3,
     JS_NewFloat32ArrayWithBuffer, JS_NewPlainObject, JS_NewStringCopyZ, JS_NewUint32ArrayWithBuffer,
     JS_NewUint8ArrayWithBuffer, JSObject, NewExternalArrayBuffer, Value, JSPROP_ENUMERATE,
