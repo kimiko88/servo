@@ -60,6 +60,7 @@ pub(crate) struct UiAiScriptHost {
     class_bindings: Vec<(u32, String, u32)>,
     node_info: Vec<(u32, String, String, String, String)>,
     in_native_call: std::cell::Cell<bool>,
+    pending_deopt_reason: std::cell::Cell<u32>,
 }
 
 impl UiAiScriptHost {
@@ -154,16 +155,16 @@ impl UiAiScriptHost {
             class_bindings,
             node_info,
             in_native_call: std::cell::Cell::new(false),
+            pending_deopt_reason: std::cell::Cell::new(0),
         }))
     }
 
     fn flush(&self, write_head: u32) -> DirtyFlag {
         if self.in_native_call.replace(true) {
-            // SAFETY: JS runs synchronously on this Window's script thread. This
-            // branch is reached only during an invalid nested native flush.
-            unsafe {
-                (&mut *self.shared.get()).request_deopt(0x3001);
-            }
+            // Do not touch SharedBridge here: the outer invocation currently
+            // owns its unique mutable borrow. Publish this reason only after
+            // that outer native call returns and releases the borrow.
+            self.pending_deopt_reason.set(0x3001);
             return DirtyFlag::DeoptRequested;
         }
 
@@ -192,6 +193,20 @@ impl UiAiScriptHost {
     fn shared(&self) -> &SharedBridge {
         // SAFETY: immutable access is used only to obtain stable raw addresses.
         unsafe { &*self.shared.get() }
+    }
+
+    fn publish_pending_deopt(&self) {
+        if self.in_native_call.get() {
+            return;
+        }
+        let reason = self.pending_deopt_reason.replace(0);
+        if reason != 0 {
+            // SAFETY: this is called by the outermost JSNative after flush()
+            // has returned and its exclusive SharedBridge borrow has ended.
+            unsafe {
+                (&mut *self.shared.get()).request_deopt(reason);
+            }
+        }
     }
 }
 
@@ -530,6 +545,7 @@ unsafe extern "C" fn sync_flush_fast(
 
     // SAFETY: the host is Window-owned and script execution is single-threaded.
     let dirty = unsafe { (&*host_pointer).flush(write_head) };
+    unsafe { (&*host_pointer).publish_pending_deopt() };
     let code = match dirty {
         DirtyFlag::Clean => 0,
         DirtyFlag::CompositorOnly => 1,
@@ -544,6 +560,8 @@ unsafe extern "C" fn sync_flush_fast(
 mod tests {
     use std::ffi::CString;
     use std::mem::size_of;
+    use js::context::JSContext;
+    use js::rooted;
     use std::ptr;
 
     use js::jsapi::OnNewGlobalHookOption;
