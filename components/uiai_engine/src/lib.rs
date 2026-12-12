@@ -396,19 +396,24 @@ impl ResolvedDocument {
                         key: property.key.clone(),
                     });
                 }
-                if let PropertyValue::F32(value)
+                let numeric_value = match &property.value {
+                    PropertyValue::F32(value)
                     | PropertyValue::LengthU(value)
                     | PropertyValue::PercentF32(value)
                     | PropertyValue::AngleRadF32(value)
-                    | PropertyValue::GridTrackFrF32(value) = property.value
-                {
+                    | PropertyValue::GridTrackFrF32(value) => Some(*value),
+                    _ => None,
+                };
+                if let Some(value) = numeric_value {
                     if !value.is_finite() {
                         return Err(DocumentError::NonFiniteProperty {
                             node: node.stable_id,
                             key: property.key.clone(),
                         });
                     }
-                    if matches!(property.value, PropertyValue::GridTrackFrF32(_)) && value < 0.0 {
+                    if matches!(&property.value, PropertyValue::GridTrackFrF32(_))
+                        && value < 0.0
+                    {
                         return Err(DocumentError::InvalidPropertyDomain(property.key.clone()));
                     }
                 }
@@ -418,40 +423,42 @@ impl ResolvedDocument {
             }
         }
 
-        for (parent_index, node) in self.nodes.iter().enumerate() {
-            let mut expected_child = parent_index + 1;
-            for child in &node.children {
-                if *child >= self.nodes.len() || *child <= parent_index {
+        // Calculate each subtree once, bottom-up. This makes the subsequent
+        // pre-order validation linear rather than repeatedly walking descendants.
+        for index in (0..self.nodes.len()).rev() {
+            let mut size = 1_usize;
+            for child in &self.nodes[index].children {
+                if *child >= self.nodes.len() || *child <= index {
                     return Err(DocumentError::InvalidChildIndex {
-                        parent: parent_index,
+                        parent: index,
                         child: *child,
                     });
                 }
-                if parents[*child] != 0 {
-                    return Err(DocumentError::MultipleParents(*child));
-                }
-                if *child != expected_child {
+                size = size
+                    .checked_add(subtree_sizes[*child])
+                    .ok_or(DocumentError::SizeOverflow)?;
+            }
+            subtree_sizes[index] = size;
+        }
+
+        for (parent_index, node) in self.nodes.iter().enumerate() {
+            let mut expected_child = parent_index + 1;
+            for child in &node.children {
+                if *child != expected_child || *child >= self.nodes.len() {
                     return Err(DocumentError::NonContiguousPreorder {
                         parent: parent_index,
                         expected: expected_child,
                         actual: *child,
                     });
                 }
+                if parents[*child] != 0 {
+                    return Err(DocumentError::MultipleParents(*child));
+                }
                 parents[*child] = 1;
                 expected_child = child
                     .checked_add(subtree_sizes[*child])
                     .ok_or(DocumentError::SizeOverflow)?;
             }
-        }
-
-        for index in (0..self.nodes.len()).rev() {
-            let mut size = 1_usize;
-            for child in &self.nodes[index].children {
-                size = size
-                    .checked_add(subtree_sizes[*child])
-                    .ok_or(DocumentError::SizeOverflow)?;
-            }
-            subtree_sizes[index] = size;
         }
 
         if parents[0] != 0 || parents.iter().skip(1).any(|count| *count != 1) {
@@ -462,6 +469,17 @@ impl ResolvedDocument {
         }
 
         for (index, node) in self.nodes.iter().enumerate() {
+            for property in &node.properties {
+                match &property.value {
+                    PropertyValue::NodeRef(target) if *target as usize >= self.nodes.len() => {
+                        return Err(DocumentError::InvalidPropertyDomain(property.key.clone()));
+                    },
+                    PropertyValue::SignalRef(target) if *target as usize >= self.signals.len() => {
+                        return Err(DocumentError::InvalidPropertyDomain(property.key.clone()));
+                    },
+                    _ => {},
+                }
+            }
             let expected = subtree_sizes[index]
                 .checked_mul(sgbin::NODE_RECORD_BYTES)
                 .ok_or(DocumentError::SizeOverflow)?;
@@ -496,6 +514,33 @@ impl ResolvedDocument {
                         && signal.source_signal as usize >= self.signals.len()))
             {
                 return Err(DocumentError::InvalidSignal(index));
+            }
+        }
+
+        // Acyclic signal source graph: each signal has at most one outgoing edge.
+        let mut signal_colors = vec![0_u8; self.signals.len()];
+        for start in 0..self.signals.len() {
+            if signal_colors[start] != 0 {
+                continue;
+            }
+            let mut path = Vec::new();
+            let mut cursor = start;
+            loop {
+                match signal_colors[cursor] {
+                    1 => return Err(DocumentError::InvalidSignal(cursor)),
+                    2 => break,
+                    _ => {},
+                }
+                signal_colors[cursor] = 1;
+                path.push(cursor);
+                let signal = self.signals[cursor];
+                if signal.kind == 0 || signal.source_signal == u32::MAX {
+                    break;
+                }
+                cursor = signal.source_signal as usize;
+            }
+            for index in path {
+                signal_colors[index] = 2;
             }
         }
 
