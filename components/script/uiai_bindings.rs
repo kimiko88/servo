@@ -656,7 +656,8 @@ mod tests {
     use js::jsapi::OnNewGlobalHookOption;
     use js::jsapi::JS_NewPlainObject;
     use js::jsval::UndefinedValue;
-    use js::rust::wrappers2::JS_NewGlobalObject;
+    use js::realm::AutoRealm;
+    use js::rust::wrappers2::{InitRealmStandardClasses, JS_NewGlobalObject};
     use js::rust::{
         evaluate_script, CompileOptionsWrapper, JSEngine, RealmOptions, Runtime,
         SIMPLE_GLOBAL_CLASS,
@@ -756,6 +757,9 @@ mod tests {
             )
         });
         assert!(!global.get().is_null());
+        let mut realm = AutoRealm::new_from_handle(cx, global.handle());
+        let cx = &mut realm;
+        assert!(InitRealmStandardClasses(cx), "initialize SpiderMonkey standard classes");
 
         rooted!(&in(cx) let document = JS_NewPlainObject(cx));
         assert!(!document.get().is_null());
