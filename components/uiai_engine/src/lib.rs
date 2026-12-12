@@ -42,7 +42,7 @@ pub use pdf::{
     emit_paint_stream_pdf, emit_paginated_pdf_pages, PdfError, A4_HEIGHT_PT, A4_WIDTH_PT,
 };
 pub use servo_host::{
-    snapshot_hydrated_scene, DocumentRepresentation, HydratedSnapshotCache,
+    classify_content_type, snapshot_hydrated_scene, DocumentRepresentation, HydratedSnapshotCache,
     HydrationStability, PipelineSelectionInput, SitePolicy, SitePolicyCache, SitePolicyKey,
     SnapshotError, SnapshotKey, UiAiMode, UiAiModeStateMachine, POST_HYDRATION_STABILITY,
     SITE_POLICY_TTL,
