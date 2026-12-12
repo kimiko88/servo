@@ -20,7 +20,11 @@ use smallvec::SmallVec;
 use strum::IntoStaticStr;
 use style_traits::CSSPixel;
 use surfman::{Adapter, Connection};
-use webrender_api::{DocumentId, FontInstancePlatformOptions, FontVariation};
+use webrender_api::{
+    DocumentId, FontInstanceKey, FontInstancePlatformOptions, FontVariation, GlyphInstance,
+    GlyphOptions, ImageKey,
+};
+use webrender_api::units::{LayoutRect, LayoutTransform};
 
 pub mod display_list;
 pub mod rendering_context;
@@ -40,7 +44,7 @@ use servo_base::generic_channel::{
 pub use webrender_api::ExternalImageSource;
 use webrender_api::units::{DevicePixel, LayoutVector2D, TexelRect};
 use webrender_api::{
-    BuiltDisplayList, BuiltDisplayListDescriptor, ExternalImage, ExternalImageData,
+    BuiltDisplayList, ColorF, BuiltDisplayListDescriptor, ExternalImage, ExternalImageData,
     ExternalImageHandler, ExternalImageId, ExternalScrollId, FontInstanceKey, FontInstanceOptions,
     FontKey, ImageData, ImageDescriptor, ImageKey, NativeFontHandle,
     PipelineId as WebRenderPipelineId,
@@ -80,6 +84,68 @@ impl PaintProxy {
         }
         self.event_loop_waker.wake();
     }
+}
+
+/// One pre-shaped text run to be emitted by the UIAI WebRender adapter.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct UiAiShapedTextRun {
+    /// Index in PaintStream.resources.text_runs.
+    pub resource_index: u32,
+    /// Servo FontContext-created instance key, registered with WebRender.
+    pub font_instance_key: FontInstanceKey,
+    /// Glyph ids and run-relative positions.
+    pub glyphs: Vec<GlyphInstance>,
+    /// Optional WebRender glyph rasterization options.
+    pub glyph_options: Option<GlyphOptions>,
+}
+
+/// An image/path ImageKey resolved through Servo's existing resource caches.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+pub struct UiAiResolvedImageKey {
+    /// Index in the appropriate PaintStream resource table.
+    pub resource_index: u32,
+    /// Existing cached WebRender image key.
+    pub image_key: ImageKey,
+}
+
+/// Initial UIAI scene submission. All data is owned/serializable; no FontRef,
+/// image cache handle or other thread-local Servo object crosses this boundary.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct UiAiPaintStream {
+    /// Owning WebView.
+    pub webview_id: WebViewId,
+    /// Owning Servo pipeline.
+    pub pipeline_id: PipelineId,
+    /// Rendering epoch.
+    pub epoch: Epoch,
+    /// Viewport details used to build the standard PaintDisplayListInfo scroll tree.
+    pub viewport_details: ViewportDetails,
+    /// Full content bounds.
+    pub content_rect: LayoutRect,
+    /// Validated flat UIAI paint stream and resources.
+    pub stream: uiai_engine::PaintStream,
+    /// Text already shaped using Servo's fonts::FontContext.
+    pub shaped_text: Vec<UiAiShapedTextRun>,
+    /// Resolved image/path keys from Servo's image caches.
+    pub image_keys: Vec<UiAiResolvedImageKey>,
+    /// Whether this is the first UIAI display list for the pipeline.
+    pub first_reflow: bool,
+}
+
+/// A compositor-only UIAI frame. It contains values for already registered
+/// PropertyBindingKeys; it does not carry layout or display-list data.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct UiAiDynamicUpdate {
+    /// Owning WebView.
+    pub webview_id: WebViewId,
+    /// Pipeline whose existing display list refers to these bindings.
+    pub pipeline_id: PipelineId,
+    /// Node-indexed transforms.
+    pub transforms: Vec<(u32, LayoutTransform)>,
+    /// Node-indexed opacity values.
+    pub floats: Vec<(u32, f32)>,
+    /// Node-indexed colours.
+    pub colors: Vec<(u32, ColorF)>,
 }
 
 /// Messages from (or via) the constellation thread to `Paint`.
@@ -124,6 +190,10 @@ pub enum PaintMessage {
         /// The new [`Epoch`] value.
         epoch: Epoch,
     },
+    /// Initial UIAI display list produced by SgbinFastPath.
+    UiAiPaintStream(UiAiPaintStream),
+    /// Updates animated UIAI properties without replacing a display list.
+    UiAiDynamicUpdate(UiAiDynamicUpdate),
     /// Inform WebRender of a new display list for the given pipeline.
     SendDisplayList {
         /// The [`WebViewId`] that this display list belongs to.
