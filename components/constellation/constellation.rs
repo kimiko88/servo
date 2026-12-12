@@ -1708,6 +1708,18 @@ where
         }
     }
 
+    /// Look up the Constellation-wide UIAI policy for a candidate navigation.
+    ///
+    /// The caller invokes this after URL canonicalization and before selecting
+    /// any explicitly opted-in HTML-to-UIAI conversion path.
+    fn ui_ai_site_policy_for_url(&mut self, url: &ServoUrl) -> Option<SitePolicy> {
+        self.site_policy_cache.get(
+            &url.origin().ascii_serialization(),
+            url.path(),
+            Instant::now(),
+        )
+    }
+
     /// Record a deoptimized UIAI pipeline in the single Constellation-owned site cache.
     ///
     /// The pipeline remains a UIAI document: SGBIN is never reinterpreted as HTML.
@@ -6526,6 +6538,7 @@ where
     /// Send a message to script requesting the document associated with this pipeline runs the 'unload' algorithm.
     #[servo_tracing::instrument(skip_all)]
     fn unload_document(&mut self, pipeline_id: PipelineId) {
+        self.ui_ai_pipeline_modes.remove(&pipeline_id);
         if let Some(pipeline) = self.pipelines.get_mut(&pipeline_id) {
             pipeline.set_has_active_document(false);
             let _ = pipeline
