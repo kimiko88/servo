@@ -96,8 +96,8 @@ pub fn publish_uiai_inspector_snapshot(
         .map(|index| {
             let is_password_input = layout.kinds[index] == NodeKind::Input
                 && layout.properties[index].iter().any(|property| {
-                    property.key == "attr.type"
-                        && matches!(&property.value, PropertyValue::String(value) if value == "password")
+                    matches!(property.key.as_str(), "input.type" | "attr.type" | "type")
+                        && matches!(&property.value, PropertyValue::String(value) if value.eq_ignore_ascii_case("password"))
                 });
             // DevTools gets the effective property snapshot, but never a clear-text
             // password value. The value is not part of computed style in any case.
