@@ -8,7 +8,9 @@
 
 pub mod html_css_converter;
 pub mod hybrid_scene;
+pub mod js_bridge;
 pub mod sgbin;
+pub mod shared_bridge;
 
 pub use html_css_converter::{
     convert_html_document, convert_html_fragment, ConversionContext, ConversionError,
@@ -19,7 +21,15 @@ pub use hybrid_scene::{
     compute_layout_hybrid, Constraints, HybridLayoutResult, HybridScene, LayoutBox, LayoutError,
     NodePatch, OverlayId, OverlayNode, SlotMap,
 };
+pub use js_bridge::{
+    absolute_layout_boxes, dispatch_input_event, dispatch_pointer_event, dispatch_submit,
+    flush_cmd_ring, hit_test, DirtyFlag, EventDispatch, HitTestResult, InputEventKind,
+};
 pub use sgbin::{SceneGraphView, SgbinError};
+pub use shared_bridge::{
+    build_legacy_handles, flag_index, HandleInterner, LegacyIdMap, MutationCmd, MutationOpcode,
+    RingError, SharedBridge, SharedLayoutBox,
+};
 
 use std::collections::HashSet;
 
