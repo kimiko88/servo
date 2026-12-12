@@ -158,10 +158,11 @@ fn ctrl_f_cross_node_text_and_at15_box_model_use_the_same_snapshot() {
     let highlight = text.highlight_paint_ops(&matches);
     assert_eq!(highlight.len(), 2);
 
-    let article_index = layout.kinds.iter().position(|kind| *kind == NodeKind::Generic
-        && layout.properties.iter().any(|properties| properties.iter().any(|property|
-            property.key == "tag" && property.value == PropertyValue::String("article".to_owned()))))
-        .expect("article node exists");
+    let article_index = layout.kinds.iter().enumerate().position(|(index, kind)| {
+        *kind == NodeKind::Generic && layout.properties.get(index).is_some_and(|properties|
+            properties.iter().any(|property| property.key == "tag"
+                && property.value == PropertyValue::String("article".to_owned())))
+    }).expect("article node exists");
     let article_box = layout.boxes[article_index];
     assert!(article_box.width >= 0.0 && article_box.height >= 0.0);
 
