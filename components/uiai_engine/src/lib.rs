@@ -15,6 +15,7 @@ pub use html_css_converter::{
     ConversionResult, StylesheetIndex,
 };
 pub use hybrid_scene::{
+    compute_layout,
     compute_layout_hybrid, Constraints, HybridLayoutResult, HybridScene, LayoutBox, LayoutError,
     NodePatch, OverlayId, OverlayNode, SlotMap,
 };
