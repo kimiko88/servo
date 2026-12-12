@@ -1,3 +1,4 @@
+use accesskit::{NodeId, Role};
 use accesskit_consumer::Tree;
 use uiai_engine::{
     apply_autofill_values, autofill_event_dispatch, build_accesskit_tree_update, compute_layout_hybrid,
@@ -107,8 +108,22 @@ fn scene_and_layout() -> (Vec<u8>, HybridScene<'static>, uiai_engine::HybridLayo
 #[test]
 fn full_page_accessibility_tree_is_accepted_by_accesskit_consumer() {
     let (_bytes, scene, layout) = scene_and_layout();
-    let update = build_accesskit_tree_update(&scene, &layout, None)
+    let update = build_accesskit_tree_update(&scene, &layout, Some(13))
         .expect("native accessibility projection");
+    let role = |stable_id: u64| {
+        update.nodes.iter()
+            .find(|(id, _)| *id == NodeId::from(stable_id))
+            .map(|(_, node)| node.role())
+            .expect("accessible node exists")
+    };
+    assert_eq!(role(1), Role::Main);
+    assert_eq!(role(2), Role::Navigation);
+    assert_eq!(role(4), Role::Banner);
+    assert_eq!(role(7), Role::Article);
+    assert_eq!(role(11), Role::Image);
+    assert_eq!(role(13), Role::TextInput);
+    assert!(!update.nodes.iter().any(|(id, _)| *id == NodeId::from(5)));
+    assert_eq!(update.focus, NodeId::from(13));
     // Tree::new validates parent/child consistency and rejects invalid topology.
     let tree = Tree::new(update, true);
     let _ = tree;
