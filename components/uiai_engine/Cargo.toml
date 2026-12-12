@@ -13,9 +13,13 @@ description = "Safe UIAI HTML/CSS conversion, SGBIN validation, and hybrid scene
 path = "src/lib.rs"
 
 [dependencies]
+accesskit = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 memmap2 = { workspace = true }
 sha2 = { workspace = true }
+
+[dev-dependencies]
+accesskit_consumer = { workspace = true }
 
 [lints]
 workspace = true
