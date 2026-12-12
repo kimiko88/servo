@@ -4,6 +4,8 @@
 //! and image data live in parallel resource tables and are addressed by u32
 //! indices. All geometry is in logical page pixels.
 
+use serde::{Deserialize, Serialize};
+
 use crate::{
     absolute_layout_boxes, HybridLayoutResult, NodeKind, PropertyValue, ResolvedDocument,
 };
@@ -13,7 +15,7 @@ pub const ANIMATED_LAYER: u32 = 1 << 0;
 
 /// One operation in the flat paint stream.
 #[repr(u32)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum PaintOpcode {
     /// Filled axis-aligned rectangle.
     DrawRect = 1,
@@ -71,7 +73,7 @@ impl TryFrom<u32> for PaintOpcode {
 
 /// 64-byte, repr(C) paint operation shared with native render adapters.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct PaintOp {
     /// PaintOpcode discriminant.
     pub opcode: u32,
@@ -128,7 +130,7 @@ impl PaintOp {
 }
 
 /// One colour stop in a linear gradient.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 pub struct PaintGradientStop {
     /// Normalized position.
     pub offset: f32,
@@ -137,7 +139,7 @@ pub struct PaintGradientStop {
 }
 
 /// Linear gradient resource.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct LinearGradientResource {
     /// Start point relative to the operation bounds.
     pub start: [f32; 2],
@@ -148,7 +150,7 @@ pub struct LinearGradientResource {
 }
 
 /// One vector path command.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 pub enum PathCommand {
     /// Move to an absolute point relative to the path bounds.
     MoveTo(f32, f32),
@@ -161,7 +163,7 @@ pub enum PathCommand {
 }
 
 /// Vector path resource. The path is filled with a solid RGBA8 colour.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct PathResource {
     /// Path commands.
     pub commands: Vec<PathCommand>,
@@ -171,7 +173,7 @@ pub struct PathResource {
 
 /// Text run data prepared by the UIAI text/layout stage. Font shaping is
 /// performed by servo-fonts in the Paint adapter before the glyphs reach WR.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct TextRunResource {
     /// UTF-8 source string.
     pub text: String,
@@ -187,14 +189,14 @@ pub struct TextRunResource {
 
 /// Decoded image reference. Actual ImageKey resolution belongs to Paint's
 /// per-Painter resource cache, never to the safe UIAI core.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ImageResource {
     /// Stable source/resource identity.
     pub resource_id: String,
 }
 
 /// Variable-length resource tables associated with a flat PaintOp stream.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct PaintResources {
     /// Linear gradient resources.
     pub gradients: Vec<LinearGradientResource>,
@@ -207,7 +209,7 @@ pub struct PaintResources {
 }
 
 /// A validated paint stream and its auxiliary resources.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct PaintStream {
     /// Flat fixed-width operations.
     pub ops: Vec<PaintOp>,
