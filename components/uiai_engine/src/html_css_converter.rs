@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    ClassStateBinding, ConversionReport, ConversionSeverity, NodeKind, Property, PropertyValue,
+    ClassStateBinding, ConversionReport, NodeKind, Property, PropertyValue,
     ResolvedDocument, SceneNode, Signal,
 };
 
