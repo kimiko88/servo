@@ -24,6 +24,10 @@ use js::jsapi::js::{GetFunctionNativeReserved, SetFunctionNativeReserved};
 use js::jsval::{Int32Value, PrivateValue, StringValue};
 use js::rust::{evaluate_script, CompileOptionsWrapper, HandleObject};
 use js::jsval::UndefinedValue;
+use paint_api::{CrossProcessPaintApi, UiAiDynamicUpdate, UiAiDynamicValues};
+use servo_base::id::{PipelineId, WebViewId};
+use webrender_api::units::LayoutTransform;
+use webrender_api::ColorF;
 
 use uiai_engine::{
     absolute_layout_boxes, build_legacy_handles, compute_layout_hybrid, flush_cmd_ring,
@@ -68,6 +72,8 @@ pub(crate) struct UiAiScriptHost {
     node_info: Vec<(u32, String, String, String, String, u32, String, String, String)>,
     in_native_call: std::cell::Cell<bool>,
     pending_deopt_reason: std::cell::Cell<u32>,
+    dynamic_nodes: Vec<u32>,
+    paint_target: Option<(WebViewId, PipelineId, Arc<CrossProcessPaintApi>)>,
 }
 
 impl UiAiScriptHost {
@@ -140,6 +146,17 @@ impl UiAiScriptHost {
             .map_err(|error| UiAiScriptHostError::Sgbin(error.to_string()))?;
 
         let (interner, legacy_ids) = build_legacy_handles(&document);
+        let dynamic_nodes = document
+            .nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, node)| {
+                let animated = ["opacity", "transform", "background-color", "animated-color"]
+                    .iter()
+                    .any(|key| matches!(node.property(key), Some(PropertyValue::SignalRef(_))));
+                animated.then_some(index as u32)
+            })
+            .collect::<Vec<_>>();
         let mut class_bindings = Vec::new();
         for binding in document.class_state_map.entries() {
             if binding.signal_index as usize >= document.signals.len() {
@@ -246,7 +263,80 @@ impl UiAiScriptHost {
             node_info,
             in_native_call: std::cell::Cell::new(false),
             pending_deopt_reason: std::cell::Cell::new(0),
+            dynamic_nodes,
+            paint_target: None,
         }))
+    }
+
+    /// Attach the owning WebRender paint channel after the Window has selected
+    /// and installed the UIAI host. The Arc keeps the IPC callback alive for
+    /// every subsequent native animation tick.
+    pub(crate) fn set_paint_target(
+        &mut self,
+        webview_id: WebViewId,
+        pipeline_id: PipelineId,
+        paint_api: Arc<CrossProcessPaintApi>,
+    ) {
+        self.paint_target = Some((webview_id, pipeline_id, paint_api));
+    }
+
+    /// Convert just the nodes which registered signal-backed compositor
+    /// properties into one Paint update. This is O(A), where A is the number
+    /// of animated nodes, and never flattens or re-lays out the scene.
+    fn send_compositor_update(&self) {
+        let Some((webview_id, pipeline_id, paint_api)) = self.paint_target.as_ref() else {
+            return;
+        };
+        let shared = self.shared();
+        let scene = unsafe { &*self.scene.get() };
+        let mut values = UiAiDynamicValues::default();
+
+        for node_index in &self.dynamic_nodes {
+            if let Ok(Some(value)) = scene.base_node_property(*node_index as usize, "opacity") {
+                if let Some(opacity) = resolve_numeric_property(&value, &shared.signal_values) {
+                    values.opacities.push((*node_index, opacity.clamp(0.0, 1.0)));
+                }
+            }
+
+            if let Ok(Some(value)) = scene.base_node_property(*node_index as usize, "transform") {
+                if let Some(transform) = resolve_transform_property(&value, &shared.signal_values) {
+                    values.transforms.push((*node_index, transform));
+                }
+            }
+
+            let color_value = scene
+                .base_node_property(*node_index as usize, "animated-color")
+                .ok()
+                .flatten()
+                .or_else(|| {
+                    scene
+                        .base_node_property(*node_index as usize, "background-color")
+                        .ok()
+                        .flatten()
+                });
+            if let Some(PropertyValue::SignalRef(signal_index)) = color_value {
+                if let Some(value) = shared.signal_values.get(signal_index as usize).copied() {
+                    let channel = value.clamp(0.0, 1.0);
+                    values.colors.push((*node_index, ColorF::new(channel, channel, channel, 1.0)));
+                }
+            }
+        }
+
+        if values.transforms.is_empty() && values.opacities.is_empty() && values.colors.is_empty() {
+            return;
+        }
+
+        paint_api.send_ui_ai_dynamic_update(UiAiDynamicUpdate {
+            webview_id: *webview_id,
+            pipeline_id: *pipeline_id,
+            values,
+        });
+        // This Window is the only producer of these UIAI flags. Clear them only
+        // after the message has been enqueued; if sending is unavailable, the
+        // CrossProcessPaintApi logs the error and the next flush re-samples state.
+        unsafe {
+            (&mut *self.shared.get()).clear_dirty_flags();
+        }
     }
 
     fn flush(&self, write_head: u32) -> DirtyFlag {
@@ -346,6 +436,60 @@ fn external_array_buffer(
             owner,
         )
     }
+}
+
+fn resolve_numeric_property(value: &PropertyValue, signals: &[f32]) -> Option<f32> {
+    match value {
+        PropertyValue::F32(value) | PropertyValue::LengthU(value) => Some(*value),
+        PropertyValue::SignalRef(index) => signals.get(*index as usize).copied(),
+        _ => None,
+    }
+}
+
+fn resolve_transform_property(value: &PropertyValue, signals: &[f32]) -> Option<LayoutTransform> {
+    let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let matrix = match value {
+        PropertyValue::String(text) => {
+            if let Some(inner) = text.trim().strip_prefix("matrix(").and_then(|v| v.strip_suffix(')')) {
+                let values = inner
+                    .split(',')
+                    .map(|part| part.trim().parse::<f32>())
+                    .collect::<Result<Vec<_>, _>>()
+                    .ok()?;
+                if values.len() != 6 || values.iter().any(|value| !value.is_finite()) {
+                    return None;
+                }
+                [values[0], values[1], values[2], values[3], values[4], values[5]]
+            } else if let Some(inner) = text.trim().strip_prefix("translate(").and_then(|v| v.strip_suffix(')')) {
+                let mut values = inner.split(',').map(|part| {
+                    let part = part.trim().strip_suffix("px").unwrap_or(part.trim());
+                    part.parse::<f32>().ok()
+                });
+                let x = values.next().flatten()?;
+                let y = values.next().flatten().unwrap_or(0.0);
+                if !x.is_finite() || !y.is_finite() {
+                    return None;
+                }
+                [1.0, 0.0, 0.0, 1.0, x, y]
+            } else {
+                return None;
+            }
+        },
+        PropertyValue::SignalRef(index) => {
+            let x = *signals.get(*index as usize)?;
+            if !x.is_finite() {
+                return None;
+            }
+            [1.0, 0.0, 0.0, 1.0, x, 0.0]
+        },
+        _ => identity,
+    };
+    Some(LayoutTransform::new(
+        matrix[0], matrix[1], 0.0, 0.0,
+        matrix[2], matrix[3], 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        matrix[4], matrix[5], 0.0, 1.0,
+    ))
 }
 
 fn define_object_property(
@@ -703,6 +847,9 @@ unsafe extern "C" fn sync_flush_fast(
 
     // SAFETY: the host is Window-owned and script execution is single-threaded.
     let dirty = unsafe { (&*host_pointer).flush(write_head) };
+    if dirty == DirtyFlag::CompositorOnly {
+        unsafe { (&*host_pointer).send_compositor_update() };
+    }
     unsafe { (&*host_pointer).publish_pending_deopt() };
     let code = match dirty {
         DirtyFlag::Clean => 0,
