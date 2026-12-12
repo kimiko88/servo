@@ -331,7 +331,11 @@ fn pop_expected(
 ) -> Result<(), PaintStreamError> {
     match stack.pop() {
         Some(actual) if actual == expected => Ok(()),
-        _ => Err(PaintStreamError::StackMismatch { expected, found }),
+        Some(actual) => Err(PaintStreamError::StackMismatch {
+            expected: actual,
+            found,
+        }),
+        None => Err(PaintStreamError::StackMismatch { expected, found }),
     }
 }
 
@@ -801,6 +805,24 @@ mod tests {
             Err(PaintStreamError::StackMismatch {
                 expected: PaintOpcode::PushLayer,
                 found: PaintOpcode::PopClip,
+            })
+        );
+        assert_eq!(
+            verify_paint_stream_balance(&[op(PaintOpcode::PopClip)]),
+            Err(PaintStreamError::StackMismatch {
+                expected: PaintOpcode::PushClip,
+                found: PaintOpcode::PopClip,
+            })
+        );
+        assert_eq!(
+            verify_paint_stream_balance(&[
+                op(PaintOpcode::PushLayer),
+                op(PaintOpcode::PushClip),
+                op(PaintOpcode::PopLayer),
+            ]),
+            Err(PaintStreamError::StackMismatch {
+                expected: PaintOpcode::PushClip,
+                found: PaintOpcode::PopLayer,
             })
         );
     }
