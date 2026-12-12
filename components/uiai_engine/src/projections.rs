@@ -446,7 +446,8 @@ pub fn build_accesskit_tree_update(
         }
         if tag.len() == 2 && tag.starts_with('h') {
             if let Some(level) = tag.as_bytes().get(1).and_then(|byte| (*byte as char).to_digit(10)) {
-                if (1..=4).contains(&level) { node.set_level(level as usize); }
+                // AccessKit levels are zero-based, while h1..h4 are one-based.
+                if (1..=4).contains(&level) { node.set_level((level - 1) as usize); }
             }
         }
         if let Some(html_id) = string_property(props, "attr.id") {
