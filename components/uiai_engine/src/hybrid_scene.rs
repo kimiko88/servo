@@ -529,6 +529,9 @@ pub struct HybridLayoutResult {
     pub visible: Vec<bool>,
     /// Node kinds parallel to the layout boxes.
     pub kinds: Vec<NodeKind>,
+    /// Effective property snapshots parallel to the layout boxes.
+    /// These are decoded from validated SGBIN plus scene overlays in preorder.
+    pub properties: Vec<Vec<Property>>,
     /// Number of effective nodes visited.
     pub nodes_visited: usize,
     /// Nodes processed in constraints-down pass.
@@ -772,6 +775,7 @@ pub fn compute_layout_hybrid(
         })
         .collect();
     result.kinds = flat.iter().map(|node| node.kind).collect();
+    result.properties = flat.iter().map(|node| node.snapshot_properties.clone()).collect();
     result.boxes = flat.iter().map(|node| node.rect).collect();
     result
 }
