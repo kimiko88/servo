@@ -40,11 +40,12 @@ pub struct TextFontBinding {
 /// rebuild; stable resource ids should return stable ImageKeys.
 pub trait UiAiImageKeyResolver {
     /// Resolve a source image from Servo's image cache.
-    fn resolve_image(&mut self, resource_id: &str) -> Option<ImageKey>;
+    fn resolve_image(&mut self, resource_index: u32, resource_id: &str) -> Option<ImageKey>;
 
     /// Rasterize a vector path into a cached WebRender image or blob image.
     fn rasterize_path(
         &mut self,
+        resource_index: u32,
         resource: &PathResource,
         bounds: LayoutRect,
     ) -> Option<ImageKey>;
@@ -352,7 +353,7 @@ pub fn translate_paint_stream(
                     .get(operation.resource_idx as usize)
                     .ok_or(UiAiWebRenderError::ResourceOutOfBounds(operation.resource_idx))?;
                 let image = image_keys
-                    .rasterize_path(path, bounds)
+                    .rasterize_path(operation.resource_idx, path, bounds)
                     .ok_or(UiAiWebRenderError::PathRasterizationFailed(operation.resource_idx))?;
                 builder.push_image(
                     &common,
@@ -371,7 +372,7 @@ pub fn translate_paint_stream(
                     .get(operation.resource_idx as usize)
                     .ok_or(UiAiWebRenderError::ResourceOutOfBounds(operation.resource_idx))?;
                 let key = image_keys
-                    .resolve_image(&image.resource_id)
+                    .resolve_image(operation.resource_idx, &image.resource_id)
                     .ok_or_else(|| UiAiWebRenderError::MissingImage(image.resource_id.clone()))?;
                 builder.push_image(
                     &common,
