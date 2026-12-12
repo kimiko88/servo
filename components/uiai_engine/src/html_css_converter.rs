@@ -1387,8 +1387,8 @@ fn decode_entities(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{convert_html_document, ConversionSeverity, StylesheetIndex};
-    use crate::PropertyValue;
+    use super::{convert_html_document, StylesheetIndex};
+    use crate::{ConversionSeverity, PropertyValue};
 
     #[test]
     fn cascade_specificity_prefers_id_over_class_and_type() {
