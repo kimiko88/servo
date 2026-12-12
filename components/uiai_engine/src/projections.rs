@@ -538,7 +538,6 @@ fn accesskit_role(kind: NodeKind, tag: &str, props: &[Property]) -> Role {
         "btn" | "button" => Role::Button,
         "link" | "a" => Role::Link,
         "img" => Role::Image,
-        "a" => Role::Link,
         _ => match kind {
             NodeKind::Root => Role::RootWebArea,
             NodeKind::Button => Role::Button,
