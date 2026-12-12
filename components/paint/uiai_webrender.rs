@@ -9,8 +9,8 @@ use std::collections::HashMap;
 use fonts::{FontContext, FontRef, ShapingOptions, WebRenderShapedText};
 use servo_base::id::PainterId;
 use uiai_engine::{
-    LinearGradientResource, PaintOpcode, PaintOp, PaintPathResource, PaintResources,
-    PaintStream, PathResource, TextRunResource, ANIMATED_LAYER,
+    LinearGradientResource, PaintOpcode, PaintOp, PaintResources, PaintStream,
+    PathResource, ANIMATED_LAYER,
 };
 use webrender_api::units::{
     LayoutPoint, LayoutRect, LayoutSize, LayoutTransform, LayoutVector2D,
@@ -32,30 +32,6 @@ pub struct TextFontBinding {
     pub font: FontRef,
     /// Shaping options from the computed text style.
     pub shaping: ShapingOptions,
-}
-
-/// Shape all text resources through Servo's FontContext. The caller provides
-/// resolved FontRefs/ShapingOptions produced by the normal font/style pipeline.
-pub fn shape_text_resources(
-    font_context: &FontContext,
-    stream: &PaintStream,
-    font_bindings: &HashMap<u32, TextFontBinding>,
-    painter_id: PainterId,
-) -> Result<HashMap<u32, WebRenderShapedText>, UiAiWebRenderError> {
-    let mut shaped = HashMap::with_capacity(stream.resources.text_runs.len());
-    for (index, run) in stream.resources.text_runs.iter().enumerate() {
-        let binding = font_bindings
-            .get(&(index as u32))
-            .ok_or(UiAiWebRenderError::MissingFontBinding(index as u32))?;
-        let result = font_context.shape_text_for_webrender(
-            &binding.font,
-            &run.text,
-            &binding.shaping,
-            painter_id,
-        );
-        shaped.insert(index as u32, result);
-    }
-    Ok(shaped)
 }
 
 /// Resolve an image or rasterized path through the Painter's existing resource
@@ -383,7 +359,7 @@ pub fn translate_paint_stream(
                     ImageRendering::Auto,
                     AlphaType::PremultipliedAlpha,
                     image,
-                    ColorF::WHITE,
+                    ColorF::new(1.0, 1.0, 1.0, 1.0),
                 );
                 stats.paths += 1;
             },
@@ -410,7 +386,7 @@ pub fn translate_paint_stream(
                 let opacity = f32::from_bits(operation.data[0]).clamp(0.0, 1.0);
                 let filters = if operation.flags & ANIMATED_LAYER != 0 {
                     let key = dynamic_keys.opacity_key(operation.node_idx);
-                    vec![FilterOp::Opacity(PropertyBinding::Binding(key), opacity)]
+                    vec![FilterOp::Opacity(PropertyBinding::Binding(key, opacity), opacity)]
                 } else {
                     vec![FilterOp::Opacity(PropertyBinding::Value(opacity), opacity)]
                 };
@@ -439,7 +415,7 @@ pub fn translate_paint_stream(
             PaintOpcode::PushTransform => {
                 let transform = if operation.flags & ANIMATED_LAYER != 0 {
                     let key = dynamic_keys.transform_key(operation.node_idx);
-                    PropertyBinding::Binding(key)
+                    PropertyBinding::Binding(key, LayoutTransform::identity())
                 } else {
                     PropertyBinding::Value(LayoutTransform::translation(
                         operation.bounds[0],
@@ -631,7 +607,10 @@ mod tests {
         let mut keys = UiAiDynamicPropertyKeys::default();
         assert_eq!(keys.transform_key(7), keys.transform_key(7));
         assert_eq!(keys.opacity_key(7), keys.opacity_key(7));
-        assert_ne!(keys.transform_key(7).id, keys.opacity_key(7).id);
+        assert_ne!(
+            keys.transform_key(7).id.to_u64(),
+            keys.opacity_key(7).id.to_u64()
+        );
     }
 
     #[test]
@@ -645,7 +624,7 @@ mod tests {
         let properties = keys.dynamic_properties(&values);
         assert_eq!(properties.transforms.len(), 1);
         assert_eq!(properties.floats.len(), 1);
-        assert_eq!(transform_key.id, properties.transforms[0].key.id);
-        assert_eq!(opacity_key.id, properties.floats[0].key.id);
+        assert_eq!(transform_key.id.to_u64(), properties.transforms[0].key.id.to_u64());
+        assert_eq!(opacity_key.id.to_u64(), properties.floats[0].key.id.to_u64());
     }
 }
