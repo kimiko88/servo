@@ -42,9 +42,10 @@ fn full_page() -> ResolvedDocument {
         node(3, Text, "span", &[
             ("text", PropertyValue::String("Home".to_owned())),
         ], &[]),
-        node(4, Generic, "header", &[
+        node(4, Row, "header", &[
             ("width", PropertyValue::LengthU(1024.0)),
             ("height", PropertyValue::LengthU(120.0)),
+            ("margin", PropertyValue::String("0 auto".to_owned())),
             ("margin.left", PropertyValue::String("auto".to_owned())),
             ("margin.right", PropertyValue::String("auto".to_owned())),
         ], &[4, 5]),
@@ -52,7 +53,7 @@ fn full_page() -> ResolvedDocument {
         node(6, Text, "span", &[
             ("text", PropertyValue::String("UIAI Servo".to_owned())),
         ], &[]),
-        node(7, Generic, "article", &[
+        node(7, Rich, "article", &[
             ("width", PropertyValue::LengthU(1024.0)),
             ("height", PropertyValue::LengthU(300.0)),
         ], &[7, 8, 10]),
@@ -149,7 +150,7 @@ fn autofill_projection_and_writeback_round_trip() {
 
 #[test]
 fn ctrl_f_cross_node_text_and_at15_box_model_use_the_same_snapshot() {
-    let (_bytes, scene, layout) = scene_and_layout();
+    let (_bytes, mut scene, layout) = scene_and_layout();
     let mut text = FlatTextIndex::from_layout(&layout);
     assert_eq!(text.full_text, "Home\nUIAI Servo\nCaffè online");
     let matches = text.find_matches("è on", true);
@@ -159,7 +160,7 @@ fn ctrl_f_cross_node_text_and_at15_box_model_use_the_same_snapshot() {
     assert_eq!(highlight.len(), 2);
 
     let article_index = layout.kinds.iter().enumerate().position(|(index, kind)| {
-        *kind == NodeKind::Generic && layout.properties.get(index).is_some_and(|properties|
+        *kind == NodeKind::Rich && layout.properties.get(index).is_some_and(|properties|
             properties.iter().any(|property| property.key == "tag"
                 && property.value == PropertyValue::String("article".to_owned())))
     }).expect("article node exists");
@@ -171,9 +172,11 @@ fn ctrl_f_cross_node_text_and_at15_box_model_use_the_same_snapshot() {
     let _tree = Tree::new(update, true);
 
     // Translation is a text-property patch over the same stable nodes.
-    let patches = text.apply_translations(&[
+    let patches = text.apply_translations_to_scene(&mut scene, &[
         TranslationPatch { node_idx: matches[0].node_indices[0], translated_text: "Coffee ".to_owned() },
         TranslationPatch { node_idx: matches[0].node_indices[1], translated_text: "online".to_owned() },
-    ]).expect("translation round trip");
+    ]).expect("translation round trip updates existing scene properties");
     assert_eq!(patches.len(), 2);
+    let translated = compute_layout_hybrid(&scene, Constraints::new(1024.0, 768.0));
+    assert_eq!(FlatTextIndex::from_layout(&translated).full_text, "Home\nUIAI Servo\nCoffee online");
 }
