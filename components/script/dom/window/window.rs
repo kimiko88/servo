@@ -549,6 +549,11 @@ impl Window {
         if self.uiai_host.borrow().is_some() {
             return Err(crate::uiai_bindings::UiAiScriptHostError::AlreadyInstalled);
         }
+        host.set_paint_target(
+            self.webview_id(),
+            self.pipeline_id(),
+            Arc::new(self.script_thread().paint_api()),
+        );
         let global = self.reflector().get_jsobject().get();
         let installed = crate::uiai_bindings::install_with_runtime(cx, global, &mut host);
         *self.uiai_host.borrow_mut() = Some(host);
