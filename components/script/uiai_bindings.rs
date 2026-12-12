@@ -18,7 +18,8 @@ use js::jsapi::{
 };
 use js::jsapi::js::{GetFunctionNativeReserved, SetFunctionNativeReserved};
 use js::jsval::{Int32Value, PrivateValue, StringValue};
-use js::rust::HandleObject;
+use js::rust::{evaluate_script, CompileOptionsWrapper, HandleObject};
+use js::jsval::UndefinedValue;
 
 use uiai_engine::{
     absolute_layout_boxes, build_legacy_handles, compute_layout_hybrid, flush_cmd_ring,
@@ -544,6 +545,48 @@ pub(crate) fn install(
         (&mut *host.shared.get()).mark_external_views_created();
     }
     true
+}
+
+/// Install the native shared-memory views and evaluate both JS runtime
+/// resources in the Window's realm. The document/global must already exist.
+///
+/// Keeping this explicit separates successful SGBIN validation from bridge
+/// installation and ensures converted documents load their runtime only after
+/// the page pipeline has selected UIAI.
+pub(crate) fn install_with_runtime(
+    cx: &mut JSContext,
+    global_object: *mut JSObject,
+    host: &mut Box<UiAiScriptHost>,
+) -> bool {
+    if !install(cx, global_object, host) {
+        return false;
+    }
+    rooted!(&in(cx) let global = global_object);
+    evaluate_runtime_resource(
+        cx,
+        global.handle(),
+        include_str!("../../resources/uiai_runtime.js"),
+        "uiai_runtime.js",
+    ) && evaluate_runtime_resource(
+        cx,
+        global.handle(),
+        include_str!("../../resources/legacy_dom_shim.js"),
+        "legacy_dom_shim.js",
+    )
+}
+
+fn evaluate_runtime_resource(
+    cx: &mut JSContext,
+    global: HandleObject,
+    source: &str,
+    filename: &str,
+) -> bool {
+    rooted!(&in(cx) let mut rval = UndefinedValue());
+    let Ok(filename) = CString::new(filename) else {
+        return false;
+    };
+    let options = CompileOptionsWrapper::new(cx, filename, 1);
+    evaluate_script(cx, global, source, rval.handle_mut()).is_ok()
 }
 
 unsafe extern "C" fn sync_flush_fast(
