@@ -1086,7 +1086,7 @@ impl Painter {
         let wr_pipeline_id: WebRenderPipelineId = pipeline_id.into();
         let mut builder = DisplayListBuilder::new(wr_pipeline_id);
         builder.begin();
-        let root_spatial_id = SpatialId::root_reference_frame(wr_pipeline_id);
+        let root_spatial_id = SpatialId::root_scroll_node(wr_pipeline_id);
         let mut dynamic_keys = UiAiDynamicPropertyKeys::default();
 
         let shaped_text: HashMap<u32, WebRenderShapedText> = shaped_text
