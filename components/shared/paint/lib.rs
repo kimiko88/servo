@@ -108,6 +108,40 @@ pub struct UiAiResolvedImageKey {
     pub image_key: ImageKey,
 }
 
+/// Node-indexed values for WebRender properties referenced by an existing
+/// UIAI display list.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct UiAiDynamicValues {
+    /// Animated transforms.
+    pub transforms: Vec<(u32, LayoutTransform)>,
+    /// Animated opacities.
+    pub opacities: Vec<(u32, f32)>,
+    /// Animated colours.
+    pub colors: Vec<(u32, ColorF)>,
+}
+
+/// One pre-shaped text run to be emitted by the UIAI WebRender adapter.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct UiAiShapedTextRun {
+    /// Index in PaintStream.resources.text_runs.
+    pub resource_index: u32,
+    /// Servo FontContext-created instance key, registered with WebRender.
+    pub font_instance_key: FontInstanceKey,
+    /// Glyph ids and run-relative positions.
+    pub glyphs: Vec<GlyphInstance>,
+    /// Optional WebRender glyph rasterization options.
+    pub glyph_options: Option<GlyphOptions>,
+}
+
+/// An image/path ImageKey resolved through Servo's existing resource caches.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+pub struct UiAiResolvedImageKey {
+    /// Index in the appropriate PaintStream resource table.
+    pub resource_index: u32,
+    /// Existing cached WebRender image key.
+    pub image_key: ImageKey,
+}
+
 /// Initial UIAI scene submission. All data is owned/serializable; no FontRef,
 /// image cache handle or other thread-local Servo object crosses this boundary.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -128,6 +162,8 @@ pub struct UiAiPaintStream {
     pub shaped_text: Vec<UiAiShapedTextRun>,
     /// Resolved image/path keys from Servo's image caches.
     pub image_keys: Vec<UiAiResolvedImageKey>,
+    /// Initial values for dynamic bindings in the first display list.
+    pub dynamic_values: UiAiDynamicValues,
     /// Whether this is the first UIAI display list for the pipeline.
     pub first_reflow: bool,
 }
@@ -140,12 +176,8 @@ pub struct UiAiDynamicUpdate {
     pub webview_id: WebViewId,
     /// Pipeline whose existing display list refers to these bindings.
     pub pipeline_id: PipelineId,
-    /// Node-indexed transforms.
-    pub transforms: Vec<(u32, LayoutTransform)>,
-    /// Node-indexed opacity values.
-    pub floats: Vec<(u32, f32)>,
-    /// Node-indexed colours.
-    pub colors: Vec<(u32, ColorF)>,
+    /// Dynamic values for the active display list.
+    pub values: UiAiDynamicValues,
 }
 
 /// Messages from (or via) the constellation thread to `Paint`.
