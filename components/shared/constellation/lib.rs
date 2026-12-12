@@ -45,6 +45,41 @@ use strum::IntoStaticStr;
 use webrender_api::units::LayoutVector2D;
 use webrender_api::{ExternalScrollId, ImageKey};
 
+/// A stable reason for leaving the optimized UIAI path.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+pub enum DeoptReason {
+    /// The document is still supported, but a layout construct is outside the proven fast subset.
+    UnsupportedLayout,
+    /// Legacy CSS float positioning needs a general compatibility implementation.
+    FloatLayout,
+    /// The selector uses the relational :has() pseudo-class.
+    HasSelector,
+    /// The stylesheet contains a container query.
+    ContainerQuery,
+    /// A declarative shadow-root template was encountered.
+    DeclarativeShadowRoot,
+    /// The document uses document.write().
+    DocumentWrite,
+    /// Generated before/after content cannot be represented losslessly.
+    GeneratedContent,
+    /// A CSS feature requires a compatibility path not implemented by the converter.
+    UnsupportedCss,
+}
+
+/// The explicitly selected document pipeline.
+///
+/// This enum is shared across Constellation and Script so the mode can be
+/// recorded without introducing a dependency from Constellation to Script.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum UiAiPipelineMode {
+    /// Probe an explicitly UIAI-enabled document before committing to a mode.
+    Probing,
+    /// Use the validated SGBIN fast path.
+    SgbinFastPath,
+    /// Keep the document on Servo's traditional HTML/CSS path.
+    ServoFallback(DeoptReason),
+}
+
 /// Messages to the Constellation from the embedding layer, whether from `ServoRenderer` or
 /// from `libservo` itself.
 #[derive(IntoStaticStr)]
