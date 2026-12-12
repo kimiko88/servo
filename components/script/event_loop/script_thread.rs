@@ -1091,6 +1091,11 @@ impl ScriptThread {
         )
     }
 
+    /// Clone the cross-process paint API for Window-owned UIAI script hosts.
+    pub(crate) fn paint_api(&self) -> CrossProcessPaintApi {
+        self.paint_api.clone()
+    }
+
     /// Check if we are closing.
     fn can_continue_running_inner(&self) -> bool {
         if self.closing.load(Ordering::SeqCst) {
