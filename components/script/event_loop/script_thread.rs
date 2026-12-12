@@ -3473,6 +3473,10 @@ impl ScriptThread {
             LayoutSize::new(content_width.max(1.0), content_height.max(1.0)),
         );
 
+        // The Paint thread creates the WebRender Painter/document on this
+        // message. FIFO delivery guarantees it exists before the UIAI stream.
+        self.paint_api
+            .send_initial_transaction(webview_id, pipeline_id.into());
         self.paint_api.send_ui_ai_paint_stream(UiAiPaintStream {
             webview_id,
             pipeline_id,
