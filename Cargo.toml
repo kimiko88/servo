@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "components/media/examples",
+    "components/uiai_engine",
     "components/svg",
     "components/xpath",
     "ffi/capi",
@@ -323,6 +324,7 @@ fonts_traits = { package = "servo-fonts-traits", version = "=0.9.0", path = "com
 hyper_serde = { package = "servo-hyper-serde", version = "=0.9.0", path = "components/hyper_serde" }
 jstraceable_derive = { package = "servo-jstraceable-derive", version = "=0.9.0", path = "components/jstraceable_derive" }
 layout = { package = "servo-layout", version = "=0.9.0", path = "components/layout" }
+uiai_engine = { version = "=0.9.0", path = "components/uiai_engine" }
 layout_api = { package = "servo-layout-api", version = "=0.9.0", path = "components/shared/layout" }
 malloc_size_of = { package = "servo-malloc-size-of", version = "=0.9.0", path = "components/malloc_size_of" }
 media = { package = "servo-media-thread", version = "=0.9.0", path = "components/media/media-thread" }
