@@ -215,6 +215,18 @@ impl UiAiScriptHost {
             }
         }
     }
+
+
+    /// Read the stable reason code that the script/window coordinator must use
+    /// when it decides whether to deopt this document back to Servo's native path.
+    pub(crate) fn deopt_reason_code(&self) -> Option<u32> {
+        let shared = self.shared();
+        if shared.deopt_requested() {
+            Some(shared.deopt_reason_code())
+        } else {
+            None
+        }
+    }
 }
 
 /// Release one external ArrayBuffer's keepalive reference. The contents pointer
