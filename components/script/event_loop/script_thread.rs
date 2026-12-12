@@ -103,7 +103,7 @@ use servo_constellation_traits::{
     HistoryTraversalSource, SessionHistoryTraversalRequest, TraversalDirection,
 };
 use servo_constellation_traits::{
-    LoadData, LoadOrigin, NavigationHistoryBehavior, PaintMetricEvent, RemoteFocusOperation,
+    DeoptReason, LoadData, LoadOrigin, NavigationHistoryBehavior, PaintMetricEvent, RemoteFocusOperation,
     ScreenshotReadinessResponse, ScriptToConstellationChan, ScriptToConstellationMessage,
     ScrollStateUpdate, ServiceWorkerState, StructuredSerializedData, TargetSnapshotParams,
     WindowSizeType,
@@ -175,6 +175,24 @@ use crate::runtime::script_runtime::{
 use crate::scripting::fetching_options::ScriptFetchOptions;
 use crate::scripting::script_execution::{RethrowErrors, ScriptOptions};
 use crate::tasks::task_queue::TaskQueue;
+
+fn deopt_reason_from_uiai_code(code: u32) -> DeoptReason {
+    match code {
+        0x4201 => DeoptReason::AttachShadow,
+        0x4202 => DeoptReason::DocumentWrite,
+        0x4203 => DeoptReason::MutationObserver,
+        0x4204 => DeoptReason::UnsupportedComputedStyle,
+        0x4205 => DeoptReason::InnerHtmlScript,
+        0x4206 => DeoptReason::UnsupportedSelector,
+        // Ring overflow, invalid opcodes/targets, unavailable native flush,
+        // invalid UTF-8 transfer and failed hybrid layout all leave the proven
+        // fast subset; the receiver chooses the semantics-preserving UIAI mode.
+        0x1001 | 0x2001..=0x2005 | 0x3001 | 0x4101..=0x4103 => {
+            DeoptReason::SharedBridgeFailure
+        },
+        _ => DeoptReason::UnsupportedLayout,
+    }
+}
 
 pub(crate) struct RealmPrerequisites {
     pub(crate) user_scripts: Rc<Vec<UserScript>>,
@@ -401,6 +419,10 @@ pub struct ScriptThread {
     /// A map from pipelines to all owned nodes ever created in this script thread
     #[no_trace]
     pipeline_to_node_ids: DomRefCell<FxHashMap<PipelineId, NodeIdSet>>,
+
+    /// UIAI deoptimization is reported once per document after its JS microtask checkpoint.
+    #[no_trace]
+    reported_uiai_deopts: RefCell<FxHashSet<PipelineId>>,
 
     /// Code is running as a consequence of a user interaction
     is_user_interacting: Rc<Cell<bool>>,
@@ -1027,6 +1049,7 @@ impl ScriptThread {
                     user_contents_for_manager_id: RefCell::new(user_contents_for_manager_id),
                     player_context: state.player_context,
                     pipeline_to_node_ids: Default::default(),
+                    reported_uiai_deopts: Default::default(),
                     is_user_interacting: Rc::new(Cell::new(false)),
                     #[cfg(feature = "webgpu")]
                     gpu_id_hub,
@@ -4622,7 +4645,37 @@ impl ScriptThread {
                 .map(|(_id, document)| DomRoot::from_ref(document.window().upcast()))
                 .collect();
 
-            job_queue_microtask_checkpoint(cx, globals)
+            job_queue_microtask_checkpoint(cx, globals);
+            self.report_uiai_deopt_requests();
+        }
+    }
+
+    /// Translate the shared JS deopt word into a stable Constellation reason.
+    fn report_uiai_deopt_requests(&self) {
+        let requests = {
+            let mut reported = self.reported_uiai_deopts.borrow_mut();
+            self.documents
+                .borrow()
+                .iter()
+                .filter_map(|(pipeline_id, document)| {
+                    let reason_code = document.window().uiai_deopt_reason_code()?;
+                    let reason = deopt_reason_from_uiai_code(reason_code);
+                    if !reported.insert(pipeline_id) {
+                        return None;
+                    }
+                    Some((document.window().webview_id(), pipeline_id, reason))
+                })
+                .collect::<Vec<_>>()
+        };
+
+        for (webview_id, pipeline_id, reason) in requests {
+            if let Err(error) = self.senders.pipeline_to_constellation_sender.send((
+                webview_id,
+                pipeline_id,
+                ScriptToConstellationMessage::UiAiRequestDeopt(pipeline_id, reason),
+            )) {
+                warn!("Failed to send UIAI deopt request for {pipeline_id}: {error}");
+            }
         }
     }
 
