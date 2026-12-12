@@ -100,7 +100,7 @@
                     this._setClass(name, enabled);
                     return enabled;
                 },
-                get value() { return Array.from(this._classes).join(" "); }
+                get value() { return Array.from(element._classes).join(" "); }
             });
         }
 
