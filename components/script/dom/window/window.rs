@@ -527,9 +527,38 @@ pub(crate) struct Window {
 
     /// <https://html.spec.whatwg.org/multipage/#close-watcher-manager>
     close_watcher_manager: CloseWatcherManager,
+
+    /// The optional UIAI native bridge is installed only for explicitly converted documents.
+    #[no_trace]
+    #[ignore_malloc_size_of = "The host owns the validated scene snapshot and shared native buffers."]
+    uiai_host: DomRefCell<Option<Box<crate::uiai_bindings::UiAiScriptHost>>>,
 }
 
 impl Window {
+    /// Install the external-memory UIAI bridge for a document that has already
+    /// passed explicit UIAI selection and SGBIN validation.
+    ///
+    /// The boxed host is stored even when installation reports a failure: a
+    /// partial JS global definition may already contain the native callback
+    /// pointer, so releasing the box here would create a dangling JSNative.
+    pub(crate) fn install_uiai_script_host(
+        &self,
+        cx: &mut JSContext,
+        mut host: Box<crate::uiai_bindings::UiAiScriptHost>,
+    ) -> Result<(), crate::uiai_bindings::UiAiScriptHostError> {
+        if self.uiai_host.borrow().is_some() {
+            return Err(crate::uiai_bindings::UiAiScriptHostError::AlreadyInstalled);
+        }
+        let global = self.reflector().get_jsobject().get();
+        let installed = crate::uiai_bindings::install(cx, global, &mut host);
+        *self.uiai_host.borrow_mut() = Some(host);
+        if installed {
+            Ok(())
+        } else {
+            Err(crate::uiai_bindings::UiAiScriptHostError::InstallFailed)
+        }
+    }
+
     pub(crate) fn script_thread(&self) -> Rc<ScriptThread> {
         Weak::upgrade(&self.weak_script_thread)
             .expect("Weak reference should always be upgradable when a ScriptThread is running")
@@ -4387,6 +4416,7 @@ impl Window {
                 UserActivationTimestamp::PositiveInfinity,
             ),
             close_watcher_manager: CloseWatcherManager::new(),
+            uiai_host: DomRefCell::new(None),
         });
 
         WindowBinding::Wrap::<crate::DomTypeHolder>(cx, &origin, win)
