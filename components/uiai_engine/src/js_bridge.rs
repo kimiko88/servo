@@ -1,7 +1,7 @@
 //! Mutation-ring flushing, dirty classification, layout snapshots, and hit testing.
 
 use crate::hybrid_scene::{
-    compute_layout_hybrid, Constraints, HybridLayoutResult, HybridScene, LayoutBox, LayoutError,
+    compute_layout_hybrid, Constraints, HybridLayoutResult, HybridScene, LayoutBox,
 };
 use crate::shared_bridge::{
     flag_index, MutationCmd, MutationOpcode, RingError, SharedBridge, SharedLayoutBox,
@@ -67,7 +67,7 @@ impl From<LayoutBox> for AbsoluteBox {
 
 /// Convert the local preorder rectangles into absolute viewport coordinates.
 pub fn absolute_layout_boxes(layout: &HybridLayoutResult) -> Vec<AbsoluteBox> {
-    let mut result = Vec::with_capacity(layout.boxes.len());
+    let mut result: Vec<AbsoluteBox> = Vec::with_capacity(layout.boxes.len());
     for (index, local) in layout.boxes.iter().copied().enumerate() {
         let mut absolute = AbsoluteBox::from(local);
         if let Some(Some(parent)) = layout.parent_indices.get(index) {
@@ -562,7 +562,7 @@ pub fn dispatch_submit(
 #[cfg(test)]
 mod tests {
     use super::{
-        absolute_layout_boxes, dispatch_pointer_event, dispatch_submit, flush_cmd_ring, hit_test,
+        dispatch_pointer_event, dispatch_submit, flush_cmd_ring, hit_test,
         DirtyFlag, InputEventKind, MUTATION_FLAG_LAYOUT,
     };
     use crate::hybrid_scene::{Constraints, HybridScene, HybridLayoutResult, LayoutBox};
