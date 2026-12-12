@@ -1449,6 +1449,20 @@ mod tests {
     }
 
     #[test]
+    fn stateful_class_precompiles_on_and_off_css_values() {
+        let html = r#"<style>.drawer { width:280px } .drawer.open { width:0px }</style>
+            <aside id="drawer" class="drawer open">Menu</aside>"#;
+        let result = convert_html_document(html, &StylesheetIndex::default()).expect("conversion");
+        let drawer = result.document.nodes.iter().find(|node| {
+            node.property("attr.id") == Some(&PropertyValue::String("drawer".into()))
+        }).expect("drawer");
+        assert_eq!(drawer.property("state.open"), Some(&PropertyValue::SignalRef(0)));
+        assert_eq!(drawer.property("state.open.width.on"), Some(&PropertyValue::LengthU(0.0)));
+        assert_eq!(drawer.property("state.open.width.off"), Some(&PropertyValue::LengthU(280.0)));
+        assert_eq!(result.document.signals[0].current_value, 1.0);
+    }
+
+    #[test]
     fn has_container_float_and_generated_content_force_deopt() {
         let html = r#"<style>.card:has(img) { color:red } @container panel (min-width:20px) { .card { display:block } } .item { float:left } .x::before { content:"x" }</style><div class="card item x">A</div>"#;
         let result = convert_html_document(html, &StylesheetIndex::default()).expect("conversion");
