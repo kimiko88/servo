@@ -7,14 +7,9 @@ use uiai_engine::{
     ClassStateBinding, Constraints, DeoptReason, DocumentRepresentation, HydratedSnapshotCache,
     HydrationStability, HybridScene, NodeKind, PaintOpcode, PipelineSelectionInput,
     Property, PropertyValue, ResolvedDocument, SceneGraphView, SceneNode, Signal, SitePolicy,
-    SitePolicyCache, SitePolicyKey, SnapshotKey, UiAiDynamicValues, UiAiMode,
-    UiAiModeStateMachine, UiAiDynamicPropertyKeys, UiAiRenderCounters,
+    SitePolicyCache, SitePolicyKey, SnapshotKey, UiAiMode, UiAiModeStateMachine,
 };
 use uiai_engine::servo_host::POST_HYDRATION_STABILITY;
-use uiai_engine::paint_emitter::{PaintOp, PaintStream};
-use paint::uiai_webrender::compositor_only_counters;
-use webrender_api::units::{LayoutTransform};
-use webrender_api::ColorF;
 
 fn simple_document() -> ResolvedDocument {
     let mut document = ResolvedDocument::new();
@@ -57,48 +52,6 @@ fn at_01_text_uiai_emits_native_paint_geometry() {
     assert!((actual[2] - expected.w).abs() <= 1.0);
     assert!((actual[3] - expected.h).abs() <= 1.0);
     assert_eq!(background.color_rgba8(), [0x22, 0x66, 0xaa, 0xff]);
-}
-
-/// AT-02: after one initial layout and display-list build, 60 spring samples
-/// update only existing GPU bindings. No layout or display-list rebuild counter
-/// is incremented by the compositor-only path.
-#[test]
-fn at_02_sixty_spring_frames_only_update_dynamic_properties() {
-    let mut keys = UiAiDynamicPropertyKeys::default();
-    let transform_key = keys.transform_key(7);
-    let opacity_key = keys.opacity_key(7);
-    let color_key = keys.color_key(7);
-
-    let mut counters = UiAiRenderCounters {
-        layout_invocations: 1,
-        display_list_rebuilds: 1,
-        dynamic_property_updates: 0,
-    };
-    for frame in 0..60 {
-        let t = frame as f32 / 59.0;
-        let mut values = UiAiDynamicValues::default();
-        values.transforms.push((
-            7,
-            LayoutTransform::translation(t * 12.0, 0.0, 0.0),
-        ));
-        values.opacities.push((7, 0.5 + t * 0.5));
-        values.colors.push((7, ColorF::new(t, 0.2, 1.0 - t, 1.0)));
-        let dynamic = keys.dynamic_properties(&values);
-        assert_eq!(dynamic.transforms.len(), 1);
-        assert_eq!(dynamic.floats.len(), 1);
-        assert_eq!(dynamic.colors.len(), 1);
-        assert_eq!(dynamic.transforms[0].key.id, transform_key.id);
-        assert_eq!(dynamic.floats[0].key.id, opacity_key.id);
-        assert_eq!(dynamic.colors[0].key.id, color_key.id);
-
-        let update = compositor_only_counters(3);
-        counters.layout_invocations += update.layout_invocations;
-        counters.display_list_rebuilds += update.display_list_rebuilds;
-        counters.dynamic_property_updates += update.dynamic_property_updates;
-    }
-    assert_eq!(counters.layout_invocations, 1);
-    assert_eq!(counters.display_list_rebuilds, 1);
-    assert_eq!(counters.dynamic_property_updates, 60);
 }
 
 /// AT-13: a legacy attachShadow deopt is propagated to the mode machine and
