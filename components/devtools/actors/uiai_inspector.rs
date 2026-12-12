@@ -405,6 +405,47 @@ mod tests {
     }
 
     #[test]
+    fn at15_box_model_reads_absolute_layout_box_not_dom_geometry() {
+        use uiai_engine::{HybridLayoutResult, LayoutBox, NodeKind, Property, PropertyValue};
+
+        let layout = HybridLayoutResult {
+            boxes: vec![LayoutBox {
+                x: 17.0,
+                y: 29.0,
+                width: 240.0,
+                height: 96.0,
+            }],
+            stable_node_ids: vec![77],
+            parent_indices: vec![None],
+            z_values: vec![0],
+            clip_flags: vec![false],
+            visible: vec![true],
+            kinds: vec![NodeKind::Root],
+            properties: vec![vec![Property::new(
+                "tag",
+                PropertyValue::String("main".to_owned()),
+            )]],
+            ..HybridLayoutResult::default()
+        };
+
+        publish_uiai_inspector_snapshot(&layout, &[0.5], DirtyFlag::CompositorOnly);
+
+        let mut state = inspector_state().write();
+        let reply = dispatch_inspector_command(
+            "actor",
+            "getBoxModel",
+            &message(json!({"nodeId": 77})),
+            &mut state,
+        ).unwrap();
+
+        assert_eq!(reply["x"], json!(17.0));
+        assert_eq!(reply["y"], json!(29.0));
+        assert_eq!(reply["width"], json!(240.0));
+        assert_eq!(reply["height"], json!(96.0));
+        assert_eq!(reply["generation"], json!(state.snapshot.generation));
+    }
+
+    #[test]
     fn computed_style_returns_property_snapshot() {
         let mut state = sample_state();
         let reply = dispatch_inspector_command("actor", "getComputedStyle", &message(json!({"nodeId": 12})), &mut state).unwrap();
