@@ -694,6 +694,7 @@ mod tests {
         let mut toggle = SceneNode::new(2, NodeKind::Button);
         toggle.set_property(Property::new("tag", PropertyValue::String("button".into())));
         toggle.set_property(Property::new("attr.id", PropertyValue::String("toggle-menu".into())));
+        toggle.set_property(Property::new("attr.data-uiai-ref", PropertyValue::String("menu-toggle".into())));
         toggle.set_property(Property::new("class", PropertyValue::String("menu-toggle".into())));
         toggle.set_property(Property::new("text", PropertyValue::String("Menu".into())));
         toggle.set_property(Property::new("width", PropertyValue::LengthU(72.0)));
@@ -854,6 +855,9 @@ mod tests {
                 const drawer = document.getElementById("drawer");
                 const email = document.getElementById("email");
                 if (!toggle || !drawer || !email) throw new Error("AT-06 legacy id lookup failed");
+                if (document.querySelector('[name="email"]') !== email) throw new Error("querySelector name lookup");
+                if (document.querySelector('[data-uiai-ref="menu-toggle"]') !== toggle) throw new Error("querySelector data-uiai-ref lookup");
+                if (toggle.textContent !== "Menu") throw new Error("legacy textContent read");
                 const initialWidth = drawer.getBoundingClientRect().width;
                 toggle.addEventListener("click", () => drawer.classList.toggle("open"));
                 const before = uiai._stats().flushCalls;
@@ -864,6 +868,13 @@ mod tests {
                 if (uiai._stats().flushCalls - before !== 1) throw new Error("AT-06 expected one forced synchronous flush");
                 __drainUiAiJobs();
                 if (email.value !== "ada@example.test") throw new Error("AT-06 input value update");
+                toggle.style.opacity = "0.5";
+                toggle.style.transform = "translateX(1px)";
+                toggle.style.display = "none";
+                __drainUiAiJobs();
+                if (toggle.style.opacity !== "0.5" || toggle.style.transform !== "translateX(1px)" || toggle.style.display !== "none") {
+                    throw new Error("legacy compositor style properties");
+                }
             })();"#,
         );
 
