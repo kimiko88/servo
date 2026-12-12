@@ -113,6 +113,7 @@ use servo_constellation_traits::{
 use servo_constellation_traits::{
     DeoptReason, LoadData, LoadOrigin, NavigationHistoryBehavior, PaintMetricEvent, RemoteFocusOperation,
     ScreenshotReadinessResponse, ScriptToConstellationChan, ScriptToConstellationMessage,
+    UiAiPipelineMode,
     ScrollStateUpdate, ServiceWorkerState, StructuredSerializedData, TargetSnapshotParams,
     WindowSizeType,
 };
@@ -3344,6 +3345,14 @@ impl ScriptThread {
                 ));
             }
             self.uiai_pending_loads.borrow_mut().push(load);
+            let _ = self.senders.pipeline_to_constellation_sender.send((
+                webview_id,
+                pipeline_id,
+                ScriptToConstellationMessage::UiAiSetPipelineMode(
+                    pipeline_id,
+                    UiAiPipelineMode::SgbinFastPath,
+                ),
+            ));
             return None;
         }
 
