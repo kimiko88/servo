@@ -90,6 +90,7 @@ impl FlatTextIndex {
         // ancestor is inherited from its already-visited parent. This keeps the
         // index construction linear rather than walking ancestors per text node.
         let mut block_owners = vec![None; count];
+        let effective_visible = effective_visibility(layout, count);
         let mut previous_block: Option<usize> = None;
 
         for node_idx in 0..count {
@@ -104,7 +105,7 @@ impl FlatTextIndex {
             };
             block_owners[node_idx] = block_key;
 
-            if !layout.visible[node_idx] || layout.kinds[node_idx] == NodeKind::Spacer {
+            if !effective_visible[node_idx] || layout.kinds[node_idx] == NodeKind::Spacer {
                 continue;
             }
             let Some(text) = string_property(properties, "text") else {
@@ -351,6 +352,17 @@ fn distance_to_bounds(point: (f32, f32), bounds: TextBounds) -> f32 {
     dx * dx + dy * dy
 }
 
+fn effective_visibility(layout: &HybridLayoutResult, count: usize) -> Vec<bool> {
+    let mut result = vec![false; count];
+    for index in 0..count {
+        let parent_visible = layout.parent_indices[index]
+            .map(|parent| result.get(parent).copied().unwrap_or(false))
+            .unwrap_or(true);
+        result[index] = parent_visible && layout.visible[index];
+    }
+    result
+}
+
 fn is_block_tag(tag: &str) -> bool {
     matches!(tag, "article" | "blockquote" | "div" | "footer" | "form" | "h1" | "h2"
         | "h3" | "h4" | "h5" | "h6" | "header" | "li" | "main" | "nav" | "p" | "pre" | "section")
@@ -373,9 +385,10 @@ pub fn build_accesskit_tree_update(
     let mut nodes: HashMap<usize, AccessNode> = HashMap::new();
     let mut accessible_ids: HashMap<usize, NodeId> = HashMap::new();
     let mut child_ids: HashMap<usize, Vec<NodeId>> = HashMap::new();
+    let effective_visible = effective_visibility(layout, count);
 
     for index in 0..count {
-        if !layout.visible[index] || layout.kinds[index] == NodeKind::Spacer { continue; }
+        if !effective_visible[index] || layout.kinds[index] == NodeKind::Spacer { continue; }
         let props = &layout.properties[index];
         let tag = string_property(props, "tag").unwrap_or_default();
         let mut node = AccessNode::new(accesskit_role(layout.kinds[index], tag, props));
@@ -564,18 +577,20 @@ pub struct AutofillField {
 /// Extract forms and input controls from the effective preorder snapshot.
 pub fn extract_form_data(layout: &HybridLayoutResult) -> AutofillFormProjection {
     let count = layout.kinds.len().min(layout.parent_indices.len())
-        .min(layout.stable_node_ids.len()).min(layout.properties.len());
+        .min(layout.stable_node_ids.len()).min(layout.properties.len())
+        .min(layout.visible.len());
+    let effective_visible = effective_visibility(layout, count);
     let mut projection = AutofillFormProjection::default();
 
     for form_idx in 0..count {
-        if layout.kinds[form_idx] != NodeKind::Form { continue; }
+        if !effective_visible[form_idx] || layout.kinds[form_idx] != NodeKind::Form { continue; }
         let mut form = AutofillForm {
             node_idx: form_idx,
             stable_node_id: layout.stable_node_ids[form_idx],
             fields: Vec::new(),
         };
         for input_idx in 0..count {
-            if layout.kinds[input_idx] != NodeKind::Input
+            if !effective_visible[input_idx] || layout.kinds[input_idx] != NodeKind::Input
                 || nearest_form_ancestor(input_idx, &layout.parent_indices, &layout.kinds) != Some(form_idx) {
                 continue;
             }
@@ -627,6 +642,9 @@ pub fn apply_autofill_values(
     layout: &HybridLayoutResult,
     values: &[AutofillValue],
 ) -> Result<Vec<UiEvent>, ProjectionError> {
+    let count = layout.kinds.len().min(layout.parent_indices.len())
+        .min(layout.stable_node_ids.len()).min(layout.visible.len());
+    let effective_visible = effective_visibility(layout, count);
     let mut seen = HashSet::new();
     let mut events = Vec::with_capacity(values.len());
     let mut resolved = Vec::with_capacity(values.len());
@@ -637,11 +655,11 @@ pub fn apply_autofill_values(
         if !seen.insert(value.stable_node_id) {
             return Err(ProjectionError::DuplicateAutofillTarget(value.stable_node_id));
         }
-        let node_idx = layout.stable_node_ids.iter()
+        let node_idx = layout.stable_node_ids.iter().take(count)
             .position(|id| *id == value.stable_node_id)
             .ok_or(ProjectionError::UnknownAutofillTarget(value.stable_node_id))?;
         if layout.kinds.get(node_idx) != Some(&NodeKind::Input)
-            || layout.visible.get(node_idx) != Some(&true) {
+            || !effective_visible.get(node_idx).copied().unwrap_or(false) {
             return Err(ProjectionError::NotAnAutofillInput(value.stable_node_id));
         }
         let base_node_exists = (0..scene.base().node_count()).any(|index| {
