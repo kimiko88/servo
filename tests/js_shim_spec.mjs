@@ -37,6 +37,7 @@ assert(globalThis.uiai && globalThis.uiai.signals && globalThis.uiai.layout, "wi
 assert(globalThis.__uiai_legacy_ready, "legacy DOM shim installed");
 
 // AT-05: 1,000 writes coalesce into exactly one microtask flush.
+{
 const beforeWrites = uiai._stats();
 for (let index = 0; index < 1000; index++) {
     uiai.signals.set(0, index / 1000);
@@ -44,6 +45,7 @@ for (let index = 0; index < 1000; index++) {
 await microtaskTurn();
 const afterWrites = uiai._stats();
 assertEqual(afterWrites.flushCalls - beforeWrites.flushCalls, 1, "AT-05 one flush for 1,000 writes");
+}
 
 // The shared geometry view is clean. These 1,000 reads must not enter JSNative.
 const beforeReads = uiai._stats();
@@ -56,6 +58,7 @@ assertEqual(afterReads.flushCalls, beforeReads.flushCalls, "AT-05 zero native ca
 assertEqual(afterReads.cleanGeometryReads - beforeReads.cleanGeometryReads, 1000, "AT-05 clean reads counted");
 
 // AT-06: click #toggle-menu toggles .drawer.open and updates the shared box.
+{
 const toggle = document.getElementById("toggle-menu");
 const drawer = document.getElementById("drawer");
 const email = document.getElementById("email");
@@ -73,8 +76,10 @@ email.value = "ada@example.test";
 await microtaskTurn();
 assertEqual(email.value, "ada@example.test", "AT-06 email input value");
 assertEqual(mem.flagsU32[0], 0, "AT-06 layout flush clears dirty flag");
+}
 
 // AT-13: every unsupported operation sets both deopt shared words.
+{
 function expectTrap(run, reason, label) {
     mem.flagsU32[2] = 0;
     mem.flagsU32[3] = 0;
@@ -99,6 +104,7 @@ expectTrap(() => {
     drawer.innerHTML = "<script>globalThis.__uiai_should_not_run = true</script>";
 }, 0x4205, "innerHTML containing script");
 assert(!globalThis.__uiai_should_not_run, "script payload was not evaluated");
+}
 
 export const result = Object.freeze({
     at05: true,
