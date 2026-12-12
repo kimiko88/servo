@@ -122,8 +122,8 @@ fn full_page_accessibility_tree_is_accepted_by_accesskit_consumer() {
     assert_eq!(role(7), Role::Article);
     assert_eq!(role(11), Role::Image);
     assert_eq!(role(13), Role::TextInput);
-    assert!(!update.nodes.iter().any(|(id, _)| *id == NodeId::from(5)));
-    assert_eq!(update.focus, NodeId::from(13));
+    assert!(!update.nodes.iter().any(|(id, _)| *id == NodeId::from(5u64)));
+    assert_eq!(update.focus, NodeId::from(13u64));
     // Tree::new validates parent/child consistency and rejects invalid topology.
     let tree = Tree::new(update, true);
     let _ = tree;
