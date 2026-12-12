@@ -411,6 +411,7 @@ pub struct HybridLayoutResult {
 #[derive(Clone, Debug)]
 enum LayoutValue {
     Number(f32),
+    Percent(f32),
     Text(String),
     Bool(bool),
 }
@@ -449,6 +450,15 @@ impl FlatNode {
     fn number(&self, name: &str) -> Option<f32> {
         match self.properties.get(name) {
             Some(LayoutValue::Number(value)) => Some(*value),
+            Some(LayoutValue::Text(value)) => parse_css_number(value),
+            _ => None,
+        }
+    }
+
+    fn dimension(&self, name: &str, percent_base: f32) -> Option<f32> {
+        match self.properties.get(name) {
+            Some(LayoutValue::Number(value)) => Some(*value),
+            Some(LayoutValue::Percent(value)) => Some(percent_base * *value),
             Some(LayoutValue::Text(value)) => parse_css_number(value),
             _ => None,
         }
@@ -504,8 +514,8 @@ pub fn compute_layout_hybrid(
     flat[0].constraints = constraints;
     for index in 0..flat.len() {
         let parent_constraints = flat[index].constraints;
-        let explicit_width = flat[index].number("width");
-        let explicit_height = flat[index].number("height");
+        let explicit_width = flat[index].dimension("width", parent_constraints.max_width);
+        let explicit_height = flat[index].dimension("height", parent_constraints.max_height);
         let child_constraints = Constraints {
             min_width: 0.0,
             max_width: explicit_width
@@ -519,12 +529,13 @@ pub fn compute_layout_hybrid(
                 .min(parent_constraints.max_height),
         };
         let children = flat[index].children.clone();
-        let mut subtree_size = 1_usize;
         for child in children {
             flat[child].constraints = child_constraints;
-            subtree_size = subtree_size.saturating_add(flat[child].subtree_size);
         }
-        flat[index].subtree_size = subtree_size;
+        if flat[index].subtree_size == 0 {
+            result.error = Some(LayoutError::InvalidTree);
+            return result;
+        }
         result.constraints_pass_nodes += 1;
     }
 
@@ -538,6 +549,7 @@ pub fn compute_layout_hybrid(
         let column_gap = flat[index].number("column-gap").unwrap_or(gap).max(0.0);
         let columns = flat[index]
             .text("grid-template-columns")
+            .or_else(|| flat[index].text("css.grid-template-columns"))
             .map(|value| value.split_ascii_whitespace().count().max(1))
             .or_else(|| flat[index].number("columns").map(|value| value.max(1.0) as usize))
             .unwrap_or(2);
@@ -555,12 +567,12 @@ pub fn compute_layout_hybrid(
             columns,
         );
         let width = clamp_dimension(
-            flat[index].number("width").unwrap_or(measured_width),
+            flat[index].dimension("width", flat[index].constraints.max_width).unwrap_or(measured_width),
             flat[index].constraints.min_width,
             flat[index].constraints.max_width,
         );
         let height = clamp_dimension(
-            flat[index].number("height").unwrap_or(measured_height),
+            flat[index].dimension("height", flat[index].constraints.max_height).unwrap_or(measured_height),
             flat[index].constraints.min_height,
             flat[index].constraints.max_height,
         );
@@ -569,27 +581,40 @@ pub fn compute_layout_hybrid(
 
         let mut cursor_x = 0.0_f32;
         let mut cursor_y = 0.0_f32;
-        let mut row_height = 0.0_f32;
-        for (position, child) in child_indices.iter().enumerate() {
-            match kind {
-                NodeKind::Row => {
-                    flat[*child].rect.x = cursor_x;
-                    flat[*child].rect.y = 0.0;
-                    cursor_x += flat[*child].rect.width + gap;
-                },
-                NodeKind::Grid => {
-                    let column = position % columns;
-                    let row = position / columns;
-                    let cell_width = width / columns as f32;
-                    flat[*child].rect.x = column as f32 * cell_width;
-                    flat[*child].rect.y = row as f32 * (row_height + row_gap);
-                    row_height = row_height.max(flat[*child].rect.height);
-                },
-                _ => {
-                    flat[*child].rect.x = 0.0;
-                    flat[*child].rect.y = cursor_y;
-                    cursor_y += flat[*child].rect.height + gap;
-                },
+        if kind == NodeKind::Grid {
+            let row_count = child_indices.len().div_ceil(columns.max(1));
+            let mut row_heights = vec![0.0_f32; row_count];
+            for (position, (_, child_height)) in child_sizes.iter().enumerate() {
+                let row = position / columns.max(1);
+                row_heights[row] = row_heights[row].max(*child_height);
+            }
+            let mut row_offsets = vec![0.0_f32; row_count];
+            for row in 1..row_count {
+                row_offsets[row] = row_offsets[row - 1] + row_heights[row - 1] + row_gap;
+            }
+            let cell_width = (width - column_gap * columns.saturating_sub(1) as f32)
+                / columns.max(1) as f32;
+            for (position, child) in child_indices.iter().enumerate() {
+                let column = position % columns.max(1);
+                let row = position / columns.max(1);
+                flat[*child].rect.x = column as f32 * (cell_width + column_gap);
+                flat[*child].rect.y = row_offsets[row];
+                flat[*child].rect.width = flat[*child].rect.width.min(cell_width);
+            }
+        } else {
+            for child in &child_indices {
+                match kind {
+                    NodeKind::Row => {
+                        flat[*child].rect.x = cursor_x;
+                        flat[*child].rect.y = 0.0;
+                        cursor_x += flat[*child].rect.width + gap;
+                    },
+                    _ => {
+                        flat[*child].rect.x = 0.0;
+                        flat[*child].rect.y = cursor_y;
+                        cursor_y += flat[*child].rect.height + gap;
+                    },
+                }
             }
         }
         result.sizes_pass_nodes += 1;
@@ -742,7 +767,8 @@ fn read_base_properties(
     for key in [
         "width", "height", "min-width", "min-height", "max-width", "max-height",
         "gap", "row-gap", "column-gap", "columns", "grid-template-columns",
-        "text", "font-size", "class", "align", "pack", "display",
+        "text", "font-size", "css.font-size", "class", "align", "pack", "display",
+        "css.grid-template-columns", "css.grid-template-rows",
     ] {
         if let Some(value) = view.property(index, key)? {
             properties.insert(key.to_owned(), value_to_layout(value));
@@ -755,7 +781,6 @@ fn value_to_layout(value: SgbinValueRef<'_>) -> LayoutValue {
     match value {
         SgbinValueRef::F32(value)
         | SgbinValueRef::LengthU(value)
-        | SgbinValueRef::PercentF32(value)
         | SgbinValueRef::AngleRadF32(value)
         | SgbinValueRef::GridTrackFrF32(value) => LayoutValue::Number(value),
         SgbinValueRef::I64(value) => LayoutValue::Number(value as f32),
@@ -775,9 +800,9 @@ fn layout_value(value: &PropertyValue) -> LayoutValue {
         PropertyValue::I64(value) => LayoutValue::Number(*value as f32),
         PropertyValue::F32(value)
         | PropertyValue::LengthU(value)
-        | PropertyValue::PercentF32(value)
         | PropertyValue::AngleRadF32(value)
         | PropertyValue::GridTrackFrF32(value) => LayoutValue::Number(*value),
+        PropertyValue::PercentF32(value) => LayoutValue::Percent(*value),
         PropertyValue::String(value) => LayoutValue::Text(value.clone()),
         PropertyValue::DurationMs(value) => LayoutValue::Number(*value as f32),
         PropertyValue::ColorRGBA8(_) | PropertyValue::NodeRef(_) | PropertyValue::SignalRef(_) | PropertyValue::Null => {
