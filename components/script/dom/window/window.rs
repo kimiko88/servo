@@ -550,7 +550,7 @@ impl Window {
             return Err(crate::uiai_bindings::UiAiScriptHostError::AlreadyInstalled);
         }
         let global = self.reflector().get_jsobject().get();
-        let installed = crate::uiai_bindings::install(cx, global, &mut host);
+        let installed = crate::uiai_bindings::install_with_runtime(cx, global, &mut host);
         *self.uiai_host.borrow_mut() = Some(host);
         if installed {
             Ok(())
