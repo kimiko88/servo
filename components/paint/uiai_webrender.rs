@@ -257,7 +257,17 @@ pub fn translate_paint_stream(
 
         match kind {
             PaintOpcode::DrawRect => {
-                builder.push_rect(&common, bounds, color_from_rgba8(operation.color_rgba8()));
+                let color = color_from_rgba8(operation.color_rgba8());
+                if operation.flags & ANIMATED_LAYER != 0 {
+                    let key = dynamic_keys.color_key(operation.node_idx);
+                    builder.push_rect_with_animation(
+                        &common,
+                        bounds,
+                        PropertyBinding::Binding(key, color),
+                    );
+                } else {
+                    builder.push_rect(&common, bounds, color);
+                }
                 stats.rectangles += 1;
             },
             PaintOpcode::DrawRoundedRect => {
@@ -278,11 +288,17 @@ pub fn translate_paint_stream(
                     clip_chain_id: local_chain,
                     ..common
                 };
-                builder.push_rect(
-                    &rounded_common,
-                    bounds,
-                    color_from_rgba8(operation.color_rgba8()),
-                );
+                let fill = color_from_rgba8(operation.color_rgba8());
+                if operation.flags & ANIMATED_LAYER != 0 {
+                    let key = dynamic_keys.color_key(operation.node_idx);
+                    builder.push_rect_with_animation(
+                        &rounded_common,
+                        bounds,
+                        PropertyBinding::Binding(key, fill),
+                    );
+                } else {
+                    builder.push_rect(&rounded_common, bounds, fill);
+                }
                 let border_width = f32::from_bits(operation.data[2]).max(0.0);
                 if border_width > 0.0 {
                     let border_color = color_from_rgba8(operation.data[3].to_le_bytes());
@@ -341,14 +357,14 @@ pub fn translate_paint_stream(
                         f32::from_bits(operation.data[0]),
                         f32::from_bits(operation.data[1]),
                     ),
-                    color: color_from_rgba8(operation.color_rgba8()),
+                    color: color_from_rgba8(operation.data[3].to_le_bytes()),
                     blur_radius: f32::from_bits(operation.data[2]).max(0.0),
                 };
                 builder.push_shadow(&space_and_clip, shadow, false);
                 builder.push_rect(
                     &common,
                     bounds,
-                    color_from_rgba8(operation.data[3].to_le_bytes()),
+                    color_from_rgba8(operation.data[4].to_le_bytes()),
                 );
                 builder.pop_all_shadows();
                 stats.rectangles += 1;
