@@ -99,11 +99,22 @@ pub struct UiAiShapedTextRun {
     pub glyph_options: Option<GlyphOptions>,
 }
 
+/// Resource kind for a resolved UIAI image key.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum UiAiImageKind {
+    /// An encoded/source image resolved from Servo's image cache.
+    Image,
+    /// A vector path rasterized once and cached as a WebRender image.
+    Path,
+}
+
 /// An image/path ImageKey resolved through Servo's existing resource caches.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 pub struct UiAiResolvedImageKey {
-    /// Index in the appropriate PaintStream resource table.
+    /// Resource-table index.
     pub resource_index: u32,
+    /// Distinguishes the independent image and path resource tables.
+    pub kind: UiAiImageKind,
     /// Existing cached WebRender image key.
     pub image_key: ImageKey,
 }
