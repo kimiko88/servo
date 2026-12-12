@@ -19,13 +19,14 @@ use image::RgbaImage;
 use log::{debug, error, info, warn};
 use media::WindowGLContext;
 use paint_api::display_list::{
-    PaintDisplayListInfo, PaintTimingInfo, PaintTimingReport, ScrollType,
+    AxesScrollSensitivity, PaintDisplayListInfo, PaintTimingInfo, PaintTimingReport, ScrollType,
 };
 use paint_api::rendering_context::RenderingContext;
 use paint_api::viewport_description::ViewportDescription;
 use paint_api::{
     ImageUpdate, PipelineExitSource, SendableFrameTree, SerializableDisplayListPayload,
-    SerializableImageData, WebRenderExternalImageHandlers, WebRenderImageHandlerType, WebViewTrait,
+    SerializableImageData, UiAiDynamicUpdate, UiAiPaintStream, UiAiResolvedImageKey,
+    UiAiShapedTextRun, WebRenderExternalImageHandlers, WebRenderImageHandlerType, WebViewTrait,
 };
 use profile_traits::time::{ProfilerCategory, ProfilerChan};
 use profile_traits::time_profile;
@@ -41,7 +42,7 @@ use servo_geometry::DeviceIndependentPixel;
 use smallvec::SmallVec;
 use style_traits::CSSPixel;
 use webrender::{
-    MemoryReport, ONE_TIME_USAGE_HINT, RenderApi, RenderBackendHooks, ResourceUpdate,
+    DisplayListBuilder, MemoryReport, ONE_TIME_USAGE_HINT, RenderApi, RenderBackendHooks, ResourceUpdate,
     SceneBuilderHooks, ShaderPrecacheFlags, Transaction, UploadMethod,
 };
 use webrender_api::units::{
@@ -67,6 +68,10 @@ use crate::web_content_animation::WebContentAnimator;
 #[cfg(feature = "webgl")]
 use crate::webrender_external_images::WebGLExternalImages;
 use crate::webview_renderer::{PinchZoomResult, ScrollResult, UnknownWebView, WebViewRenderer};
+use crate::uiai_webrender::{
+    append_dynamic_properties, translate_paint_stream, UiAiDynamicPropertyKeys,
+    UiAiImageKeyResolver, UiAiRenderCounters, UiAiDynamicValues, WebRenderShapedText,
+};
 
 /// A [`Painter`] is responsible for all of the painting to a particular [`RenderingContext`].
 /// This holds all of the WebRender specific data structures and state necessary for painting
@@ -77,6 +82,27 @@ use crate::webview_renderer::{PinchZoomResult, ScrollResult, UnknownWebView, Web
 /// Each [`Painter`] also has its own [`RefreshDriver`] as well, which may be shared with
 /// other [`Painter`]s. It's up to the embedder to decide which [`RefreshDriver`]s are associated
 /// with a particular [`RenderingContext`].
+struct CachedUiAiImageKeys {
+    keys: HashMap<u32, ImageKey>,
+}
+
+impl UiAiImageKeyResolver for CachedUiAiImageKeys {
+    fn resolve_image(&mut self, resource_index: u32, _resource_id: &str) -> Option<ImageKey> {
+        self.keys.get(&resource_index).copied()
+    }
+
+    fn rasterize_path(
+        &mut self,
+        resource_index: u32,
+        _resource: &uiai_engine::PathResource,
+        _bounds: LayoutRect,
+    ) -> Option<ImageKey> {
+        // Path rasterization is performed once by the resource-side rasterizer;
+        // Paint receives the resulting cached ImageKey and never re-rasterizes per frame.
+        self.keys.get(&resource_index).copied()
+    }
+}
+
 pub(crate) struct Painter {
     /// The [`RenderingContext`] instance that webrender targets, which is the viewport.
     pub(crate) rendering_context: Rc<dyn RenderingContext>,
@@ -136,6 +162,9 @@ pub(crate) struct Painter {
 
     /// A counter used to generate new property binding keys for [`WebView`]s.
     property_binding_key_counter: Cell<u64>,
+
+    /// Stable WebRender property bindings for UIAI-animated nodes, keyed by pipeline.
+    uiai_dynamic_keys: FxHashMap<PipelineId, UiAiDynamicPropertyKeys>,
 }
 
 impl Drop for Painter {
@@ -299,6 +328,7 @@ impl Painter {
                 (*timer_refresh_driver).clone(),
             ),
             property_binding_key_counter: Default::default(),
+            uiai_dynamic_keys: Default::default(),
         };
         painter.assert_gl_framebuffer_complete();
         painter.clear_background();
@@ -1022,6 +1052,160 @@ impl Painter {
             did_pinch_zoom,
             scroll_results,
         );
+    }
+
+    /// Commit an initial UIAI PaintOp stream as a native WebRender display list.
+    ///
+    /// The caller has already converted/validated SGBIN, run hybrid layout, shaped
+    /// text with Servo FontContext and resolved cached ImageKeys. The Painter only
+    /// translates the serializable payload and submits it to its existing WR document.
+    pub(crate) fn handle_ui_ai_paint_stream(
+        &mut self,
+        message: UiAiPaintStream,
+    ) {
+        let UiAiPaintStream {
+            webview_id,
+            pipeline_id,
+            epoch,
+            viewport_details,
+            content_rect,
+            stream,
+            shaped_text,
+            image_keys,
+            dynamic_values,
+            first_reflow,
+        } = message;
+
+        if stream.validate().is_err() {
+            warn!("Rejecting invalid UIAI PaintStream for pipeline {pipeline_id}");
+            return;
+        }
+
+        let wr_pipeline_id: WebRenderPipelineId = pipeline_id.into();
+        let mut builder = DisplayListBuilder::new(wr_pipeline_id);
+        builder.begin();
+        let root_spatial_id = SpatialId::root_reference_frame(wr_pipeline_id);
+        let mut dynamic_keys = UiAiDynamicPropertyKeys::default();
+
+        let shaped_text: HashMap<u32, WebRenderShapedText> = shaped_text
+            .into_iter()
+            .map(|run: UiAiShapedTextRun| {
+                (
+                    run.resource_index,
+                    WebRenderShapedText {
+                        font_instance_key: run.font_instance_key,
+                        glyphs: run.glyphs,
+                        advance: 0.0,
+                        glyph_options: run.glyph_options.unwrap_or_else(GlyphOptions::default),
+                    },
+                )
+            })
+            .collect();
+
+        let image_keys: HashMap<u32, ImageKey> = image_keys
+            .into_iter()
+            .map(|entry: UiAiResolvedImageKey| (entry.resource_index, entry.image_key))
+            .collect();
+        let mut image_resolver = CachedUiAiImageKeys { keys: image_keys };
+
+        let viewport = LayoutRect::from_origin_and_size(
+            LayoutPoint::zero(),
+            viewport_details.layout_size(),
+        );
+        let translation = translate_paint_stream(
+            &mut builder,
+            root_spatial_id,
+            viewport,
+            &stream,
+            &shaped_text,
+            &mut image_resolver,
+            &mut dynamic_keys,
+        );
+        let stats = match translation {
+            Ok(stats) => stats,
+            Err(error) => {
+                warn!("Failed to translate UIAI PaintStream for {pipeline_id}: {error}");
+                return;
+            },
+        };
+
+        let (built_pipeline_id, built_display_list) = builder.end();
+        debug_assert_eq!(built_pipeline_id, wr_pipeline_id);
+
+        let display_list_info = PaintDisplayListInfo::new(
+            viewport_details,
+            content_rect,
+            wr_pipeline_id,
+            epoch,
+            AxesScrollSensitivity {
+                x: ScrollType::empty(),
+                y: ScrollType::empty(),
+            },
+            first_reflow,
+        );
+
+        let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) else {
+            warn!("Could not find WebView for UIAI display list {pipeline_id}");
+            return;
+        };
+        let old_scale = webview_renderer.device_pixels_per_page_pixel();
+        let details = webview_renderer.ensure_pipeline_details(wr_pipeline_id);
+        details.install_new_scroll_tree_and_iframes(
+            display_list_info.scroll_tree,
+            display_list_info.iframes,
+        );
+        details.viewport_scale = Some(display_list_info.viewport_details.hidpi_scale_factor);
+
+        let mut transaction = Transaction::new();
+        if Some(wr_pipeline_id) == webview_renderer.root_pipeline_id
+            && old_scale != webview_renderer.device_pixels_per_page_pixel()
+        {
+            self.send_root_pipeline_display_list_in_transaction(&mut transaction);
+        }
+        transaction.set_display_list(epoch.into(), (wr_pipeline_id, built_display_list));
+
+        // Set the initial dynamic values in the same scene transaction as the first
+        // display list. This prevents a one-frame flash using only fallback values.
+        let initial_properties = dynamic_keys.dynamic_properties(&dynamic_values);
+        transaction.append_dynamic_properties(initial_properties);
+        self.update_transaction_with_all_scroll_offsets(&mut transaction);
+        self.generate_frame(&mut transaction, RenderReasons::SCENE);
+        self.send_transaction(transaction);
+
+        self.uiai_dynamic_keys.insert(pipeline_id, dynamic_keys);
+        details.display_list_epoch = Some(epoch.into());
+
+        debug!(
+            "Committed UIAI WebRender display list for {pipeline_id}: {stats:?}"
+        );
+        let _ = stats;
+    }
+
+    /// Update existing UIAI GPU bindings only. This function never computes layout
+    /// and never constructs a DisplayListBuilder.
+    pub(crate) fn handle_ui_ai_dynamic_update(
+        &mut self,
+        message: UiAiDynamicUpdate,
+    ) {
+        let Some(keys) = self.uiai_dynamic_keys.get(&message.pipeline_id) else {
+            warn!(
+                "Ignoring UIAI dynamic update before initial display list for {}",
+                message.pipeline_id
+            );
+            return;
+        };
+        let properties = keys.dynamic_properties(&message.values);
+        let count = properties.transforms.len() + properties.floats.len() + properties.colors.len();
+        if count == 0 {
+            return;
+        }
+
+        let mut transaction = Transaction::new();
+        // Append only the changed UIAI keys. Do not reset WebRender's complete
+        // dynamic-properties set (pinch zoom, caret and other Servo animations).
+        append_dynamic_properties(&mut transaction, keys, &message.values);
+        self.generate_frame(&mut transaction, RenderReasons::SCENE);
+        self.send_transaction(transaction);
     }
 
     pub(crate) fn update_epoch(
