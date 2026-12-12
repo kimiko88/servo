@@ -269,24 +269,18 @@ fn external_array_buffer(
     let owner = Arc::into_raw(Arc::clone(&host.shared)).cast_mut().cast::<c_void>();
     // SAFETY: contents points into a fixed allocation owned by host.shared. The
     // callback retains a strong Arc ref until SpiderMonkey releases this buffer.
-    let array_buffer = unsafe {
+    // mozjs's BufferContentsFreeFunc is a nullable C function pointer. The
+    // UniquePtr created by NewExternalArrayBuffer owns user_data immediately and
+    // invokes the callback on either allocation failure or finalization.
+    unsafe {
         NewExternalArrayBuffer(
             cx,
             byte_length,
             contents,
-            Some(release_shared_bridge) as BufferContentsFreeFunc,
+            Some(release_shared_bridge),
             owner,
         )
-    };
-    if array_buffer.is_null() {
-        // Allocation failed before SpiderMonkey acquired freeUserData ownership.
-        unsafe {
-            drop(Arc::from_raw(
-                owner.cast::<UnsafeCell<SharedBridge>>(),
-            ));
-        }
     }
-    array_buffer
 }
 
 fn define_object_property(
