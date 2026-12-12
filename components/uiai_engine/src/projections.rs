@@ -369,10 +369,24 @@ fn is_block_tag(tag: &str) -> bool {
 }
 
 /// Project the effective scene into one native AccessKit tree update.
+/// Build a standalone root-tree update. Use this for consumers/tests that own
+/// the root AccessKit tree; embedded WebViews must use the subtree variant.
 pub fn build_accesskit_tree_update(
     scene: &HybridScene<'_>,
     layout: &HybridLayoutResult,
     focused_stable_node_id: Option<u32>,
+) -> Result<TreeUpdate, ProjectionError> {
+    build_accesskit_subtree_update(scene, layout, focused_stable_node_id, TreeId::ROOT)
+}
+
+/// Build a native AccessKit update for the specified tree identity. Servoshell
+/// passes the WebView accesskit tree ID so UIAI replaces only that WebView's
+/// grafted subtree, never egui's root window tree.
+pub fn build_accesskit_subtree_update(
+    scene: &HybridScene<'_>,
+    layout: &HybridLayoutResult,
+    focused_stable_node_id: Option<u32>,
+    tree_id: TreeId,
 ) -> Result<TreeUpdate, ProjectionError> {
     if scene.base().node(0).is_err() || layout.error.is_some() {
         return Err(ProjectionError::InvalidScene);
@@ -495,7 +509,7 @@ pub fn build_accesskit_tree_update(
     Ok(TreeUpdate {
         nodes: ordered.into_iter().map(|(_, id, node)| (id, node)).collect(),
         tree: Some(TreeInfo::new(root_id)),
-        tree_id: TreeId::ROOT,
+        tree_id,
         focus,
     })
 }
