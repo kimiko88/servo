@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 
 use fonts::{FontContext, FontRef, ShapingOptions, WebRenderShapedText};
+use paint_api::UiAiDynamicValues;
 use servo_base::id::PainterId;
 use uiai_engine::{
     LinearGradientResource, PaintOpcode, PaintOp, PaintResources, PaintStream,
@@ -63,21 +64,21 @@ impl UiAiDynamicPropertyKeys {
     /// Stable transform key for a dense node identity.
     pub fn transform_key(&mut self, node_idx: u32) -> PropertyBindingKey<LayoutTransform> {
         *self.transforms.entry(node_idx).or_insert_with(|| {
-            PropertyBindingKey::new(u64::from(node_idx).wrapping_mul(3).wrapping_add(1))
+            PropertyBindingKey::new(0x5549_4149_0000_0000_u64 | (u64::from(node_idx) << 2) | 1)
         })
     }
 
     /// Stable opacity key for a dense node identity.
     pub fn opacity_key(&mut self, node_idx: u32) -> PropertyBindingKey<f32> {
         *self.floats.entry(node_idx).or_insert_with(|| {
-            PropertyBindingKey::new(u64::from(node_idx).wrapping_mul(3).wrapping_add(2))
+            PropertyBindingKey::new(0x5549_4149_0000_0000_u64 | (u64::from(node_idx) << 2) | 2)
         })
     }
 
     /// Stable colour key for a dense node identity.
     pub fn color_key(&mut self, node_idx: u32) -> PropertyBindingKey<ColorF> {
         *self.colors.entry(node_idx).or_insert_with(|| {
-            PropertyBindingKey::new(u64::from(node_idx).wrapping_mul(3).wrapping_add(3))
+            PropertyBindingKey::new(0x5549_4149_0000_0000_u64 | (u64::from(node_idx) << 2) | 3)
         })
     }
 
@@ -111,17 +112,6 @@ impl UiAiDynamicPropertyKeys {
             colors,
         }
     }
-}
-
-/// Values sampled from the UIAI spring/animation runtime for this frame.
-#[derive(Clone, Debug, Default)]
-pub struct UiAiDynamicValues {
-    /// Per-node transform values.
-    pub transforms: Vec<(u32, LayoutTransform)>,
-    /// Per-node opacity values.
-    pub opacities: Vec<(u32, f32)>,
-    /// Per-node colour values.
-    pub colors: Vec<(u32, ColorF)>,
 }
 
 /// Render counters used by the AT-02 acceptance test and performance telemetry.
@@ -549,7 +539,6 @@ pub fn append_dynamic_properties(
 ) -> usize {
     let properties = keys.dynamic_properties(values);
     let count = properties.transforms.len() + properties.floats.len() + properties.colors.len();
-    transaction.reset_dynamic_properties();
     transaction.append_dynamic_properties(properties);
     count
 }
