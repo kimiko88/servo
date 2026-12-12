@@ -37,6 +37,10 @@ pub(crate) enum UiAiScriptHostError {
     InitialLayout(String),
     /// The fixed shared layout array cannot hold the initial scene.
     LayoutCapacity,
+    /// This Window already owns a UIAI host.
+    AlreadyInstalled,
+    /// SpiderMonkey rejected a global property or native function definition.
+    InstallFailed,
 }
 
 impl std::fmt::Display for UiAiScriptHostError {
@@ -225,7 +229,7 @@ fn define_index_property(
     name: &CString,
     index: u32,
 ) -> bool {
-    rooted!(in(cx) let value = Int32Value(index as i32));
+    rooted!(&in(cx) let value = Int32Value(index as i32));
     // SAFETY: name and value remain alive for this synchronous JSAPI definition.
     unsafe {
         JS_DefineProperty(
@@ -281,31 +285,16 @@ fn make_legacy_lookup_object(
 }
 
 fn make_class_bindings_object(cx: &mut JSContext, host: &UiAiScriptHost) -> Option<*mut JSObject> {
-    rooted!(in(cx) let bindings = JS_NewPlainObject(cx));
+    rooted!(&in(cx) let bindings = JS_NewPlainObject(cx));
     if bindings.get().is_null() {
         return None;
     }
 
+    // Flat keys avoid replacing earlier class bindings when one element owns
+    // several stateful classes (for example drawer + expanded).
     for (node_index, class_name, signal_index) in &host.class_bindings {
-        let node_key = CString::new(node_index.to_string()).ok()?;
-        rooted!(in(cx) let node_object = JS_NewPlainObject(cx));
-        if node_object.get().is_null() {
-            return None;
-        }
-        if !define_index_property(
-            cx,
-            node_object.handle(),
-            &CString::new(class_name.as_str()).ok()?,
-            *signal_index,
-        ) {
-            return None;
-        }
-        if !define_object_property(
-            cx,
-            bindings.handle(),
-            node_key.as_bytes_with_nul(),
-            node_object.handle(),
-        ) {
+        let key = CString::new(format!("{node_index}.{class_name}")).ok()?;
+        if !define_index_property(cx, bindings.handle(), &key, *signal_index) {
             return None;
         }
     }
