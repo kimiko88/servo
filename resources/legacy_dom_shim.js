@@ -89,6 +89,9 @@
             this._value = String(info.value || "");
             this._childCount = Number(info.childCount || 0);
             this._style = Object.create(null);
+            this._style.opacity = String(info.opacity || "");
+            this._style.transform = String(info.transform || "");
+            this._style.display = String(info.display || "");
             this._listeners = new Map();
             this._classes = new Set(String(info.className || "").split(/\s+/).filter(Boolean));
             this.style = makeStyle(this);
