@@ -474,7 +474,13 @@ fn lower_node(
             "align-items" => node.set("align", PropertyValue::String(value.clone())),
             "justify-content" => node.set("pack", PropertyValue::String(map_justify(value).to_owned())),
             "transform" => node.set("transform", PropertyValue::String(value.clone())),
-            "opacity" | "backdrop-filter" => node.set(format!("effect.{name}"), css_value(value)),
+            "opacity" => {
+                let opacity = css_value(value);
+                node.set("opacity", opacity.clone());
+                node.set("effect.opacity", opacity);
+            },
+            "backdrop-filter" => node.set("effect.backdrop-filter", css_value(value)),
+            "visibility" => node.set("visibility", PropertyValue::String(value.clone())),
             "overflow" if value == "hidden" || value == "clip" => node.set("clip.overflow", PropertyValue::String(value.clone())),
             "float" => report.force_deopt("CSS_FLOAT", "CSS float requires the Servo legacy layout path."),
             "color-scheme" => node.set("theme", PropertyValue::String(value.clone())),
