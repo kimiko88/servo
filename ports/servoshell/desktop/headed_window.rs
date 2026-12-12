@@ -1239,11 +1239,31 @@ impl PlatformWindow for HeadedWindow {
         log::log!(level.into(), "{message}");
     }
 
-    /// Install the latest UIAI effective-preorder layout for native find/copy.
-    /// The SGBIN host calls this after its layout pass.
+    /// Install a complete native UIAI projection after the SGBIN fast-path
+    /// layout pass. This is the single shell ingress for text, accessibility
+    /// and DevTools snapshots; it never consults the DOM or fragment tree.
     #[allow(dead_code)]
-    pub(crate) fn install_uiai_layout(&self, layout: &uiai_engine::HybridLayoutResult) {
-        self.gui.borrow_mut().install_uiai_layout(layout);
+    pub(crate) fn install_uiai_scene(
+        &self,
+        scene: &uiai_engine::HybridScene<'_>,
+        layout: &uiai_engine::HybridLayoutResult,
+        focused_stable_node_id: Option<u32>,
+        signal_values: &[f32],
+        dirty_flag: uiai_engine::DirtyFlag,
+    ) -> Result<(), uiai_engine::ProjectionError> {
+        let tree_update = uiai_engine::build_accesskit_tree_update(
+            scene,
+            layout,
+            focused_stable_node_id,
+        )?;
+        {
+            let mut gui = self.gui.borrow_mut();
+            gui.install_uiai_layout(layout);
+            gui.notify_accessibility_tree_update(tree_update);
+        }
+        #[cfg(feature = "devtools")]
+        devtools::publish_uiai_inspector_snapshot(layout, signal_values, dirty_flag);
+        Ok(())
     }
 
     /// Forward a pointer-derived UIAI text selection into the shell clipboard path.
@@ -1259,7 +1279,10 @@ impl PlatformWindow for HeadedWindow {
     /// Return compositor-only UIAI search rectangles for the active WebRender frame.
     #[allow(dead_code)]
     pub(crate) fn take_uiai_highlight_paint_ops(&self) -> Vec<uiai_engine::PaintOp> {
-        self.gui.borrow().take_uiai_highlight_paint_ops()
+        let mut operations = self.gui.borrow().take_uiai_highlight_paint_ops();
+        #[cfg(feature = "devtools")]
+        operations.extend(devtools::take_pending_uiai_highlight_ops());
+        operations
     }
 
     fn notify_accessibility_tree_update(
