@@ -17,6 +17,8 @@ pub const A4_WIDTH_PT: f32 = 595.0;
 pub const A4_HEIGHT_PT: f32 = 842.0;
 /// CSS px to PDF point scale.
 pub const CSS_PX_TO_PT: f32 = 0.75;
+/// Safety limit that prevents hostile coordinates from forcing unbounded page allocations.
+pub const MAX_PDF_PAGES: usize = 10_000;
 
 /// PDF emission error.
 #[derive(Debug)]
@@ -29,6 +31,8 @@ pub enum PdfError {
     InvalidResource(&'static str),
     /// PDF output exceeded its supported page/object range.
     TooManyObjects,
+    /// The document would require more than the configured maximum page count.
+    TooManyPages,
 }
 
 impl std::fmt::Display for PdfError {
@@ -59,7 +63,7 @@ pub fn emit_paginated_pdf_pages(
         resources: resources.clone(),
     };
     stream.validate()?;
-    let page_operations = paginate_ops(ops);
+    let page_operations = paginate_ops(ops)?;
     write_pdf(&page_operations, resources)
 }
 
@@ -68,28 +72,114 @@ pub fn emit_paint_stream_pdf(stream: &PaintStream) -> Result<Vec<u8>, PdfError> 
     emit_paginated_pdf_pages(&stream.ops, &stream.resources)
 }
 
-fn paginate_ops(ops: &[PaintOp]) -> Vec<Vec<PaintOp>> {
-    let mut pages: Vec<Vec<PaintOp>> = vec![Vec::new()];
+fn paginate_ops(ops: &[PaintOp]) -> Result<Vec<Vec<PaintOp>>, PdfError> {
+    // Scope operations are not assigned to a page by their own coordinates.
+    // Instead, each page gets a balanced copy of the scopes active around the
+    // drawing operations that belong to that page.
+    let mut page_count = 1_usize;
     for operation in ops {
-        let kind = operation.kind().unwrap_or(PaintOpcode::DrawRect);
-        let page_index = match kind {
+        let kind = operation.kind()?;
+        if matches!(
+            kind,
+            PaintOpcode::PushLayer
+                | PaintOpcode::PopLayer
+                | PaintOpcode::PushTransform
+                | PaintOpcode::PopTransform
+                | PaintOpcode::PushClip
+                | PaintOpcode::PopClip
+        ) {
+            continue;
+        }
+
+        let top_pt = operation.bounds[1].max(0.0) * CSS_PX_TO_PT;
+        if !top_pt.is_finite() {
+            return Err(PdfError::TooManyPages);
+        }
+        let page_number = (top_pt / A4_HEIGHT_PT).floor();
+        if page_number >= MAX_PDF_PAGES as f32 {
+            return Err(PdfError::TooManyPages);
+        }
+        page_count = page_count.max(page_number as usize + 1);
+    }
+
+    let mut pages = vec![Vec::new(); page_count];
+    let mut active_scopes: Vec<(usize, PaintOp)> = Vec::new();
+    let mut page_scopes: Vec<Vec<(usize, PaintOp)>> = vec![Vec::new(); page_count];
+
+    for (operation_index, operation) in ops.iter().enumerate() {
+        let kind = operation.kind()?;
+        match kind {
+            PaintOpcode::PushLayer
+            | PaintOpcode::PushTransform
+            | PaintOpcode::PushClip => {
+                active_scopes.push((operation_index, *operation));
+            },
             PaintOpcode::PopLayer | PaintOpcode::PopTransform | PaintOpcode::PopClip => {
-                pages.len().saturating_sub(1)
+                let expected_push = match kind {
+                    PaintOpcode::PopLayer => PaintOpcode::PushLayer,
+                    PaintOpcode::PopTransform => PaintOpcode::PushTransform,
+                    PaintOpcode::PopClip => PaintOpcode::PushClip,
+                    _ => unreachable!(),
+                };
+                if active_scopes
+                    .last()
+                    .and_then(|(_, push)| push.kind().ok())
+                    != Some(expected_push)
+                {
+                    return Err(PdfError::InvalidResource("unbalanced paint scope"));
+                }
+                active_scopes.pop();
             },
             _ => {
                 let top_pt = operation.bounds[1].max(0.0) * CSS_PX_TO_PT;
-                (top_pt / A4_HEIGHT_PT).floor() as usize
+                let page_index = (top_pt / A4_HEIGHT_PT).floor() as usize;
+                let page_open_scopes = &mut page_scopes[page_index];
+
+                // Keep the longest shared prefix of the source scope stack and
+                // this page's currently open scope stack. Close scopes that
+                // ended in the source stream, then open scopes that span into
+                // this page. The source stream remains in original paint order.
+                let common_prefix = page_open_scopes
+                    .iter()
+                    .zip(active_scopes.iter())
+                    .take_while(|((page_index, _), (active_index, _))| {
+                        page_index == active_index
+                    })
+                    .count();
+
+                while page_open_scopes.len() > common_prefix {
+                    let (_, push) = page_open_scopes.pop().expect("scope length checked");
+                    pages[page_index].push(scope_pop_for(push)?);
+                }
+                for scope in active_scopes.iter().skip(common_prefix) {
+                    pages[page_index].push(scope.1);
+                    page_open_scopes.push(*scope);
+                }
+                pages[page_index].push(*operation);
             },
-        };
-        while pages.len() <= page_index {
-            pages.push(Vec::new());
         }
-        pages[page_index].push(*operation);
     }
-    while pages.len() > 1 && pages.last().is_some_and(Vec::is_empty) {
-        pages.pop();
+
+    // Every page must have a self-contained graphics state. This is required
+    // when a transform/layer/clip in the original stream spans a page break.
+    for page_index in 0..page_count {
+        while let Some((_, push)) = page_scopes[page_index].pop() {
+            pages[page_index].push(scope_pop_for(push)?);
+        }
     }
-    pages
+
+    Ok(pages)
+}
+
+fn scope_pop_for(push: PaintOp) -> Result<PaintOp, PdfError> {
+    let mut pop = push;
+    pop.opcode = match push.kind()? {
+        PaintOpcode::PushLayer => PaintOpcode::PopLayer as u32,
+        PaintOpcode::PushTransform => PaintOpcode::PopTransform as u32,
+        PaintOpcode::PushClip => PaintOpcode::PopClip as u32,
+        _ => return Err(PdfError::InvalidResource("expected paint scope push")),
+    };
+    Ok(pop)
 }
 
 #[derive(Default)]
@@ -301,11 +391,32 @@ fn emit_page_content(
             PaintOpcode::DrawDropShadow => {
                 let dx = f32::from_bits(operation.data[0]) * CSS_PX_TO_PT;
                 let dy = f32::from_bits(operation.data[1]) * CSS_PX_TO_PT;
-                let color = rgb_components(operation.color_rgba8());
+                // The PaintOp stores shadow RGBA in data[3] and foreground
+                // RGBA in data[4]. data[0] is the x-offset, not a colour.
+                let shadow_color = rgb_components(operation.data[3].to_le_bytes());
+                let foreground_color = rgb_components(operation.data[4].to_le_bytes());
+                let _blur_radius = f32::from_bits(operation.data[2]).max(0.0);
                 let _ = writeln!(
                     output,
                     "{:.6} {:.6} {:.6} rg {:.6} {:.6} {:.6} {:.6} re f",
-                    color[0], color[1], color[2], x + dx, y - dy, width, height
+                    shadow_color[0],
+                    shadow_color[1],
+                    shadow_color[2],
+                    x + dx,
+                    y - dy,
+                    width,
+                    height
+                );
+                let _ = writeln!(
+                    output,
+                    "{:.6} {:.6} {:.6} rg {:.6} {:.6} {:.6} {:.6} re f",
+                    foreground_color[0],
+                    foreground_color[1],
+                    foreground_color[2],
+                    x,
+                    y,
+                    width,
+                    height
                 );
             },
             PaintOpcode::DrawTextRun => {
@@ -550,6 +661,84 @@ mod tests {
         assert!(text.contains("startxref"));
         assert!(text.ends_with("%%EOF\n"));
         assert!(A4_HEIGHT_PT > 800.0);
+    }
+
+    #[test]
+    fn multipage_scope_is_reopened_and_balanced_on_each_page() {
+        let mut layer = PaintOp::new(
+            PaintOpcode::PushLayer,
+            0,
+            1,
+            0,
+            [0.0, 0.0, 0.0, 0.0],
+        );
+        layer.data[0] = 0.8_f32.to_bits();
+
+        let mut first_page = PaintOp::new(
+            PaintOpcode::DrawRect,
+            0,
+            1,
+            0,
+            [20.0, 20.0, 80.0, 40.0],
+        );
+        first_page.set_color_rgba8([30, 80, 180, 255]);
+
+        let second_page = PaintOp::new(
+            PaintOpcode::DrawTextRun,
+            0,
+            2,
+            0,
+            [20.0, 1200.0, 300.0, 32.0],
+        );
+        let close_layer = PaintOp::new(
+            PaintOpcode::PopLayer,
+            0,
+            1,
+            0,
+            [0.0, 0.0, 0.0, 0.0],
+        );
+        let resources = PaintResources {
+            text_runs: vec![TextRunResource {
+                text: "scope continues on page two".to_owned(),
+                font_size: 18.0,
+                font_family: "sans-serif".to_owned(),
+                font_weight: 400,
+                color: [0, 0, 0, 255],
+            }],
+            ..PaintResources::default()
+        };
+
+        let pdf = emit_paginated_pdf_pages(
+            &[layer, first_page, second_page, close_layer],
+            &resources,
+        )
+        .expect("cross-page layer must become two balanced page-local scopes");
+        let text = String::from_utf8_lossy(&pdf);
+        assert_eq!(text.matches("/Type /Page ").count(), 2);
+        assert_eq!(text.matches("q\n").count(), 2);
+        assert_eq!(text.matches("Q\n").count(), 2);
+    }
+
+    #[test]
+    fn drop_shadow_uses_distinct_shadow_and_foreground_colours() {
+        let mut shadow = PaintOp::new(
+            PaintOpcode::DrawDropShadow,
+            0,
+            4,
+            0,
+            [10.0, 20.0, 40.0, 30.0],
+        );
+        shadow.data[0] = 3.0_f32.to_bits();
+        shadow.data[1] = 4.0_f32.to_bits();
+        shadow.data[2] = 6.0_f32.to_bits();
+        shadow.data[3] = u32::from_le_bytes([128, 64, 32, 255]);
+        shadow.data[4] = u32::from_le_bytes([255, 0, 0, 255]);
+
+        let pdf = emit_paginated_pdf_pages(&[shadow], &PaintResources::default())
+            .expect("drop shadow PDF");
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains("0.501961 0.250980 0.125490 rg"));
+        assert!(text.contains("1.000000 0.000000 0.000000 rg"));
     }
 
     #[test]
