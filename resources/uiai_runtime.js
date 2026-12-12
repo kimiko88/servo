@@ -15,6 +15,12 @@
     const ringCapacity = mutationsU32.length >>> 2;
     const bytesPerCommand = Math.floor(utf8U8.length / ringCapacity);
     const encoder = typeof TextEncoder === "function" ? new TextEncoder() : null;
+    const floatBitsBuffer = new ArrayBuffer(4);
+    const floatBitsView = new DataView(floatBitsBuffer);
+    function f32Bits(value) {
+        floatBitsView.setFloat32(0, Number(value), true);
+        return floatBitsView.getUint32(0, true);
+    }
 
     // Opcode and dirty-bit values are part of shared_bridge.rs.
     const OP = Object.freeze({
@@ -112,11 +118,11 @@
         return true;
     }
 
-    function writeStringCommand(opcode, nodeIndex, value) {
+    function writeStringCommand(opcode, mutationFlags, nodeIndex, value) {
         const sequence = writeHead >>> 0;
         const encoded = writeUtf8(value, sequence);
         if (!encoded) return false;
-        return writeCommand(opcode, MUTATION_LAYOUT, nodeIndex, encoded.offset, encoded.length);
+        return writeCommand(opcode, mutationFlags, nodeIndex, encoded.offset, encoded.length);
     }
 
     function flushBatch() {
@@ -176,7 +182,7 @@
             pendingSignalChanges.add(index);
             const layout = !options || options.layout !== false;
             const flags = layout ? MUTATION_LAYOUT : MUTATION_COMPOSITOR;
-            return writeCommand(OP.SET_SIGNAL, flags, index, new Float32Array([value]).buffer ? new DataView(new Float32Array([value]).buffer).getUint32(0, true) : 0, 0);
+            return writeCommand(OP.SET_SIGNAL, flags, index, f32Bits(value), 0);
         },
         subscribe(index, callback) {
             index >>>= 0;
@@ -234,28 +240,28 @@
             return writeCommand(OP.SET_CLASS_STATE, MUTATION_LAYOUT, nodeIndex, signalIndex, enabled ? 1 : 0);
         },
         _setWidth(nodeIndex, value) {
-            return writeCommand(OP.SET_WIDTH, MUTATION_LAYOUT, nodeIndex, new DataView(new Float32Array([Number(value)]).buffer).getUint32(0, true), 0);
+            return writeCommand(OP.SET_WIDTH, MUTATION_LAYOUT, nodeIndex, f32Bits(value), 0);
         },
         _setHeight(nodeIndex, value) {
-            return writeCommand(OP.SET_HEIGHT, MUTATION_LAYOUT, nodeIndex, new DataView(new Float32Array([Number(value)]).buffer).getUint32(0, true), 0);
+            return writeCommand(OP.SET_HEIGHT, MUTATION_LAYOUT, nodeIndex, f32Bits(value), 0);
         },
         _setGap(nodeIndex, value) {
-            return writeCommand(OP.SET_GAP, MUTATION_LAYOUT, nodeIndex, new DataView(new Float32Array([Number(value)]).buffer).getUint32(0, true), 0);
+            return writeCommand(OP.SET_GAP, MUTATION_LAYOUT, nodeIndex, f32Bits(value), 0);
         },
         _setOpacity(nodeIndex, value) {
-            return writeCommand(OP.SET_OPACITY, MUTATION_COMPOSITOR, nodeIndex, new DataView(new Float32Array([Number(value)]).buffer).getUint32(0, true), 0);
+            return writeCommand(OP.SET_OPACITY, MUTATION_COMPOSITOR, nodeIndex, f32Bits(value), 0);
         },
         _setTransform(nodeIndex, value) {
-            return writeStringCommand(OP.SET_TRANSFORM, nodeIndex, value);
+            return writeStringCommand(OP.SET_TRANSFORM, MUTATION_COMPOSITOR, nodeIndex, value);
         },
         _setVisibility(nodeIndex, visible) {
             return writeCommand(OP.SET_VISIBILITY, MUTATION_LAYOUT, nodeIndex, visible ? 1 : 0, 0);
         },
         _setText(nodeIndex, value) {
-            return writeStringCommand(OP.SET_TEXT, nodeIndex, value);
+            return writeStringCommand(OP.SET_TEXT, MUTATION_LAYOUT, nodeIndex, value);
         },
         _setInputValue(nodeIndex, value) {
-            return writeStringCommand(OP.SET_INPUT_VALUE, nodeIndex, value);
+            return writeStringCommand(OP.SET_INPUT_VALUE, MUTATION_LAYOUT, nodeIndex, value);
         },
         _dispatch(type, event) {
             emit(type, event);
