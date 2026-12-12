@@ -749,7 +749,7 @@ mod tests {
         evaluate(
             cx,
             global.handle(),
-            r#"
+            r#"(() => {
                 const before = uiai._stats();
                 for (let i = 0; i < 1000; i++) uiai.signals.set(0, i / 1000);
                 __drainUiAiJobs();
@@ -760,7 +760,7 @@ mod tests {
                 const afterReads = uiai._stats();
                 if (afterReads.flushCalls !== beforeReads.flushCalls) throw new Error("AT-05 clean reads entered native code");
                 if (afterReads.cleanGeometryReads - beforeReads.cleanGeometryReads !== 1000) throw new Error("AT-05 clean read counter");
-            "#,
+            })();"#,
         );
 
         // AT-06: use a real JS event callback, a stateful CSS class signal, a
@@ -768,7 +768,7 @@ mod tests {
         evaluate(
             cx,
             global.handle(),
-            r#"
+            r#"(() => {
                 const toggle = document.getElementById("toggle-menu");
                 const drawer = document.getElementById("drawer");
                 const email = document.getElementById("email");
@@ -783,14 +783,14 @@ mod tests {
                 if (uiai._stats().flushCalls - before !== 1) throw new Error("AT-06 expected one forced synchronous flush");
                 __drainUiAiJobs();
                 if (email.value !== "ada@example.test") throw new Error("AT-06 input value update");
-            "#,
+            })();"#,
         );
 
         // AT-13: the compatibility traps write their exact shared deopt reason.
         evaluate(
             cx,
             global.handle(),
-            r#"
+            r#"(() => {
                 const drawer = document.getElementById("drawer");
                 function expectTrap(run, reason, label) {
                     __uiai_mem.flagsU32[2] = 0;
@@ -809,7 +809,7 @@ mod tests {
                 }, 0x4203, "MutationObserver");
                 expectTrap(() => { getComputedStyle(drawer).animationName; }, 0x4204, "getComputedStyle");
                 expectTrap(() => { drawer.innerHTML = "<script>throw 1</script>"; }, 0x4205, "innerHTML");
-            "#,
+            })();"#,
         );
     }
 }
