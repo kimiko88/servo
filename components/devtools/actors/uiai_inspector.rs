@@ -17,7 +17,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use uiai_engine::{
-    DirtyFlag, HybridLayoutResult, PaintOp, PaintOpcode, PropertyValue,
+    DirtyFlag, HybridLayoutResult, NodeKind, PaintOp, PaintOpcode, PropertyValue,
     absolute_layout_boxes,
 };
 
@@ -86,8 +86,16 @@ pub fn publish_uiai_inspector_snapshot(
 
     let nodes = (0..count)
         .map(|index| {
+            let is_password_input = layout.kinds[index] == NodeKind::Input
+                && layout.properties[index].iter().any(|property| {
+                    property.key == "attr.type"
+                        && matches!(&property.value, PropertyValue::String(value) if value == "password")
+                });
+            // DevTools gets the effective property snapshot, but never a clear-text
+            // password value. The value is not part of computed style in any case.
             let properties = layout.properties[index]
                 .iter()
+                .filter(|property| !(is_password_input && property.key == "attr.value"))
                 .map(|property| (property.key.clone(), property_value_json(&property.value)))
                 .collect();
             let bounds = absolute.get(index).copied().unwrap_or_default();
