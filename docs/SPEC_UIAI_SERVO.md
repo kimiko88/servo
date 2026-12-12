@@ -168,6 +168,8 @@ component_member  = trait_use
                   | property_decl
                   | child_decl
                   | override_block
+                  | state_decl
+                  | animation_decl
                   | event_binding ;
 
 trait_use         = "use", identifier, ";" ;
@@ -432,7 +434,15 @@ L'ordine canonico è:
 4. StringTable;
 5. NodeArena.
 
-Ogni offset di sezione è allineato a 8 byte. Il writer calcola l'inizio di una sezione come `align_up(end_of_previous_section, 8)`. Gli eventuali byte di padding tra sezioni sono tutti zero e fanno parte di `total_bytes`.
+Ogni offset di sezione è allineato a 8 byte. Il writer calcola l'inizio di una sezione come `align_up(end_of_previous_section, 8)`. In forma esplicita:
+
+- `signal_table_offset = 64`;
+- `prop_table_offset = align_up(signal_table_offset + signal_count * 32, 8)`;
+- `string_table_offset = align_up(prop_table_offset + prop_count * 16, 8)`;
+- `node_arena_offset = align_up(string_table_offset + string_table_bytes, 8)`;
+- `total_bytes = node_arena_offset + node_count * 32`.
+
+Gli eventuali byte di padding tra sezioni sono tutti zero e fanno parte di `total_bytes`. Ogni formula deve usare aritmetica checked prima di essere valutata.
 
 - `signal_table_offset` MUST essere 64.
 - `prop_table_offset` MUST essere l'offset allineato successivo alla fine di SignalTable.
@@ -488,15 +498,15 @@ La disposizione conserva il campo `current_val` all'offset record `+0x14`.
 | 0x14 | `current_val` | f32 | 4 |
 | 0x18 | `reserved` | byte[8] | 8 |
 
-Enumerazioni v1.1:
+Enumerazioni e semantica v1.1:
 
-- `sig_kind`: 0 = constant, 1 = linear-time, 2 = keyframe, 3 = spring.
-- `ease_fn`: 0 = linear, 1 = ease-in, 2 = ease-out, 3 = ease-in-out, 4 = step-start, 5 = step-end.
+- `sig_kind`: 0 = constant, 1 = tween. I valori 2..65535 sono riservati e rifiutati in v1.1.
+- `ease_fn`: 0 = linear, 1 = ease-in, 2 = ease-out, 3 = ease-in-out, 4 = step-start, 5 = step-end. I valori 6..65535 sono riservati e rifiutati.
 - `source_sig` è un indice SignalTable valido oppure `0xFFFFFFFF` se non esiste una sorgente.
-- I parametri hanno semantica dipendente da `sig_kind`, definita dal signal evaluator; il type checker deve impedire combinazioni incompatibili.
-- Per `constant`, i parametri non usati sono zero.
-- Per `linear-time` e `keyframe`, i parametri descrivono estremi/durata secondo il contratto dell'evaluator e devono essere finiti.
-- Per `spring`, i parametri rappresentano massa, stiffness e damping; massa e stiffness devono essere positive e damping non negativo.
+- Per `constant`: `current_val` contiene il valore costante; `param_a`, `param_b` e `param_c` devono essere 0; `source_sig` deve essere il sentinel e `ease_fn` deve essere 0.
+- Per `tween`: `param_a` è lo start value, `param_b` l'end value e `param_c` la durata in secondi, strettamente positiva. Se `source_sig` è diverso dal sentinel, lo start value effettivo è `source_sig.current_val + param_a`; il grafo dei segnali deve essere aciclico. `current_val` è il sample iniziale.
+- Il tempo normalizzato è `t = clamp(elapsed_seconds / param_c, 0, 1)`. Le curve sono: linear = `t`; ease-in = `t²`; ease-out = `1-(1-t)²`; ease-in-out = `3t²-2t³`; step-start = 1; step-end = 0 per t<1 e 1 per t=1.
+- Il valore tween è `start + (end - start) * curve(t)`; l'evaluator deve usare la stessa precisione e regole di clamp su tutte le piattaforme supportate.
 - `current_val` è il valore iniziale serializzato del segnale. Lo stato runtime mutabile deve essere mantenuto in una struttura di runtime separata, non scrivendo in-place nel blob condiviso immutabile.
 - Tutti i campi `f32` devono essere finiti. NaN e ±Infinity sono rifiutati.
 - Gli 8 byte riservati MUST essere zero.
