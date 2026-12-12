@@ -159,6 +159,7 @@ impl Specificity {
 struct Declaration {
     name: String,
     value: String,
+    important: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -171,6 +172,7 @@ struct CssRule {
 #[derive(Clone, Debug)]
 struct Winner {
     specificity: Specificity,
+    important: bool,
     value: String,
 }
 
@@ -253,7 +255,7 @@ pub fn convert_html_fragment(
         for rule in &rules {
             if selector_matches(&rule.selector, index, &dom) {
                 for declaration in &rule.declarations {
-                    choose_declaration(&mut winners, &declaration.name, &declaration.value, rule.specificity);
+                    choose_declaration(&mut winners, &declaration.name, &declaration.value, rule.specificity, declaration.important);
                 }
             }
         }
@@ -264,6 +266,7 @@ pub fn convert_html_fragment(
                     &declaration.name,
                     &declaration.value,
                     Specificity { inline: 1, id: 0, class_attr_pseudo: 0, tag: 0, order: u32::MAX },
+                    declaration.important,
                 );
             }
         }
@@ -623,27 +626,30 @@ fn normalize_sibling_margins(dom: &[DomNode], styles: &mut [ComputedStyle], repo
     for (parent, element) in dom.iter().enumerate() {
         let children: Vec<usize> = element.children.iter().copied()
             .filter(|child| dom[*child].tag != "#text").collect();
-        if children.len() < 2 { continue; }
+        if children.is_empty() { continue; }
         let margins: Vec<[String; 4]> = children.iter().map(|child| expanded_margin(&styles[*child])).collect();
         let first = &margins[0];
-        let uniform = first[0] == first[2] && first[1] == first[3]
-            && margins.iter().all(|m| m == first);
-        if uniform && first[0] != "0" && first[0] != "auto" {
+        let uniform = children.len() > 1
+            && first[0] == first[2]
+            && first[1] == first[3]
+            && margins.iter().all(|margin| margin == first);
+        if uniform && first.iter().any(|value| value != "0" && value != "auto") {
             styles[parent].insert("gap".to_owned(), first[0].clone());
             for child in children { remove_margins(&mut styles[child]); }
             report.approx("MARGIN_TO_GAP", "Uniform sibling margins were normalized to a parent gap.");
-        } else {
-            for (child, margin) in children.into_iter().zip(margins) {
-                if margin.iter().any(|v| v != "0" && v != "auto")
-                    && (margin[0] != margin[2] || margin[1] != margin[3]) {
-                    styles[child].insert("uiai-margin-pad".to_owned(), margin.join(" "));
-                    report.approx("MARGIN_TO_PAD_WRAPPER", "Asymmetric margin was preserved in an explicit Box pad wrapper.");
-                }
-                if margin.iter().any(|v| v == "auto") {
-                    styles[child].insert("margin".to_owned(), margin.join(" "));
-                } else {
-                    remove_margins(&mut styles[child]);
-                }
+            continue;
+        }
+        for (child, margin) in children.into_iter().zip(margins) {
+            let has_auto = margin.iter().any(|value| value == "auto");
+            let has_spacing = margin.iter().any(|value| value != "0" && value != "auto");
+            if has_spacing {
+                styles[child].insert("uiai-margin-pad".to_owned(), margin.join(" "));
+                report.approx("MARGIN_TO_PAD_WRAPPER", "Residual margin was preserved by an explicit Box pad wrapper.");
+            }
+            if has_auto {
+                styles[child].insert("margin".to_owned(), margin.join(" "));
+            } else {
+                remove_margins(&mut styles[child]);
             }
         }
     }
@@ -712,11 +718,19 @@ fn map_justify(value: &str) -> &str {
     }
 }
 
-fn choose_declaration(winners: &mut BTreeMap<String, Winner>, name: &str, value: &str, specificity: Specificity) {
+fn choose_declaration(
+    winners: &mut BTreeMap<String, Winner>,
+    name: &str,
+    value: &str,
+    specificity: Specificity,
+    important: bool,
+) {
     let name = name.trim().to_ascii_lowercase();
-    let replace = winners.get(&name).is_none_or(|winner| specificity >= winner.specificity);
+    let replace = winners.get(&name).is_none_or(|winner| {
+        important > winner.important || (important == winner.important && specificity >= winner.specificity)
+    });
     if replace {
-        winners.insert(name, Winner { specificity, value: value.trim().to_owned() });
+        winners.insert(name, Winner { specificity, important, value: value.trim().to_owned() });
     }
 }
 
@@ -734,6 +748,10 @@ fn parse_stylesheet(css: &str, rules: &mut Vec<CssRule>, order: &mut u32, report
         if selector.starts_with("@container") {
             report.force_deopt("CSS_CONTAINER_QUERY", "CSS @container requires full container-query evaluation.");
         } else if selector.starts_with("@media") || selector.starts_with("@supports") {
+            report.approx(
+                "CSS_CONDITIONAL_RULE_BASELINE",
+                format!("Conditional rule {selector} was evaluated as a baseline rule because no viewport/environment snapshot was supplied."),
+            );
             parse_stylesheet(body, rules, order, report);
         } else if selector.starts_with('@') {
             report.info("CSS_AT_RULE", format!("At-rule {selector} was not evaluated."));
@@ -782,8 +800,14 @@ fn parse_declarations(input: &str) -> Vec<Declaration> {
     split_top_level(input, ';').into_iter().filter_map(|part| {
         let colon = top_level_colon(part)?;
         let name = part[..colon].trim().to_ascii_lowercase();
-        let value = part[colon + 1..].split("!important").next().unwrap_or("").trim().to_owned();
-        if name.is_empty() { None } else { Some(Declaration { name, value }) }
+        let raw_value = part[colon + 1..].trim();
+        let important = raw_value.to_ascii_lowercase().ends_with("!important");
+        let value = if important {
+            raw_value[..raw_value.len().saturating_sub("!important".len())].trim()
+        } else {
+            raw_value
+        }.to_owned();
+        if name.is_empty() { None } else { Some(Declaration { name, value, important }) }
     }).collect()
 }
 
@@ -968,7 +992,6 @@ fn parse_html(html: &str) -> Result<(Vec<DomNode>, ConversionReport), Conversion
 fn append_text(html: &str, start: usize, end: usize, parent: usize, nodes: &mut Vec<DomNode>) {
     if start >= end { return; }
     let value = decode_entities(&html[start..end]);
-    if value.trim().is_empty() { return; }
     let index = nodes.len();
     nodes.push(DomNode::text(value, parent));
     nodes[parent].children.push(index);
