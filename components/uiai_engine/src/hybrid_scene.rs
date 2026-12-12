@@ -518,6 +518,8 @@ impl FlatNode {
     fn bool(&self, name: &str) -> Option<bool> {
         match self.properties.get(name) {
             Some(LayoutValue::Bool(value)) => Some(*value),
+            Some(LayoutValue::Text(value)) if name == "display" => Some(value != "none"),
+            Some(LayoutValue::Text(value)) if name == "visibility" => Some(value != "hidden"),
             _ => None,
         }
     }
@@ -672,7 +674,14 @@ pub fn compute_layout_hybrid(
         .map(|node| node.number("z").unwrap_or(0.0).clamp(i32::MIN as f32, i32::MAX as f32) as i32)
         .collect();
     result.clip_flags = flat.iter().map(|node| node.properties.contains_key("clip.overflow")).collect();
-    result.visible = flat.iter().map(|node| node.bool("visible") != Some(false)).collect();
+    result.visible = flat
+        .iter()
+        .map(|node| {
+            node.bool("visible") != Some(false)
+                && node.bool("display") != Some(false)
+                && node.bool("visibility") != Some(false)
+        })
+        .collect();
     result.kinds = flat.iter().map(|node| node.kind).collect();
     result.boxes = flat.iter().map(|node| node.rect).collect();
     result
