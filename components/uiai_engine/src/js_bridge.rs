@@ -6,6 +6,7 @@ use crate::hybrid_scene::{
 use crate::shared_bridge::{
     flag_index, MutationCmd, MutationOpcode, RingError, SharedBridge, SharedLayoutBox,
 };
+use crate::sgbin::SgbinValueRef;
 use crate::{Property, PropertyValue};
 
 /// Stable dirty result returned to the caller after one mutation batch.
@@ -87,7 +88,7 @@ enum PendingMutation {
         signal_index: usize,
         value: f32,
         stable_node_id: u32,
-        property: Property,
+        properties: Vec<Property>,
     },
     Property {
         stable_node_id: u32,
@@ -165,13 +166,17 @@ pub fn flush_cmd_ring(
                 signal_index,
                 value,
                 stable_node_id,
-                property,
+                properties,
             } => {
-                if shared.set_signal_value(signal_index, value).is_err()
-                    || scene.set_property(stable_node_id, property).is_err()
-                {
+                if shared.set_signal_value(signal_index, value).is_err() {
                     shared.request_deopt(deopt_reason::INVALID_MUTATION_TARGET);
                     return DirtyFlag::DeoptRequested;
+                }
+                for property in properties {
+                    if scene.set_property(stable_node_id, property).is_err() {
+                        shared.request_deopt(deopt_reason::INVALID_MUTATION_TARGET);
+                        return DirtyFlag::DeoptRequested;
+                    }
                 }
             },
             PendingMutation::Property {
@@ -271,14 +276,46 @@ fn decode_command(
             }
             let enabled = command.arg1 != 0;
             let value = if enabled { 1.0 } else { 0.0 };
+            let mut selected_class = None;
+            for class_name in ["open", "active", "selected", "expanded", "collapsed", "visible", "hidden"] {
+                let key = format!("state.{class_name}");
+                if matches!(
+                    scene.base().property(command.target_idx as usize, &key),
+                    Ok(Some(SgbinValueRef::SignalRef(index))) if index as usize == signal_index
+                ) {
+                    selected_class = Some(class_name);
+                    break;
+                }
+            }
+            let class_name = selected_class.ok_or(deopt_reason::INVALID_MUTATION_TARGET)?;
+            let mut properties = vec![Property::new(
+                format!("state.{class_name}"),
+                PropertyValue::Bool(enabled),
+            )];
+            for property_name in [
+                "width", "height", "min-width", "min-height", "max-width", "max-height",
+                "gap", "row-gap", "column-gap", "padding", "padding-top", "padding-right",
+                "padding-bottom", "padding-left", "opacity", "transform", "display",
+                "visibility", "z-index", "position", "top", "right", "bottom", "left",
+                "align-items", "justify-content", "overflow",
+            ] {
+                let variant_key = format!(
+                    "state.{class_name}.{property_name}.{}",
+                    if enabled { "on" } else { "off" }
+                );
+                let value = scene
+                    .base()
+                    .property(command.target_idx as usize, &variant_key)
+                    .map_err(|_| deopt_reason::INVALID_MUTATION_TARGET)?;
+                if let Some(value) = value {
+                    properties.push(Property::new(property_name, property_value_from_sgbin(value)));
+                }
+            }
             Ok(Some(PendingMutation::ClassState {
                 signal_index,
                 value,
                 stable_node_id: record.stable_node_id,
-                property: Property::new(
-                    format!("state.signal.{signal_index}"),
-                    PropertyValue::Bool(enabled),
-                ),
+                properties,
             }))
         },
         MutationOpcode::SetWidth | MutationOpcode::SetHeight | MutationOpcode::SetGap => {
@@ -356,6 +393,24 @@ fn decode_command(
                 dirty: DirtyFlag::LayoutRequired,
             }))
         },
+    }
+}
+
+fn property_value_from_sgbin(value: SgbinValueRef<'_>) -> PropertyValue {
+    match value {
+        SgbinValueRef::Bool(value) => PropertyValue::Bool(value),
+        SgbinValueRef::I64(value) => PropertyValue::I64(value),
+        SgbinValueRef::F32(value) => PropertyValue::F32(value),
+        SgbinValueRef::String(value) => PropertyValue::String(value.to_owned()),
+        SgbinValueRef::NodeRef(value) => PropertyValue::NodeRef(value),
+        SgbinValueRef::Null => PropertyValue::Null,
+        SgbinValueRef::ColorRGBA8(value) => PropertyValue::ColorRGBA8(value),
+        SgbinValueRef::LengthU(value) => PropertyValue::LengthU(value),
+        SgbinValueRef::PercentF32(value) => PropertyValue::PercentF32(value),
+        SgbinValueRef::DurationMs(value) => PropertyValue::DurationMs(value),
+        SgbinValueRef::AngleRadF32(value) => PropertyValue::AngleRadF32(value),
+        SgbinValueRef::GridTrackFrF32(value) => PropertyValue::GridTrackFrF32(value),
+        SgbinValueRef::SignalRef(value) => PropertyValue::SignalRef(value),
     }
 }
 
