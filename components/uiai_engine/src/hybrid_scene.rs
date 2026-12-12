@@ -159,7 +159,7 @@ impl OverlayNode {
 
 /// A localized scene patch. Targets are stable node identities in the base
 /// snapshot; child references are validated overlay handles.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum NodePatch {
     /// Replace the target node and its base subtree with an overlay node.
     Replace {
@@ -440,6 +440,8 @@ pub struct HybridLayoutResult {
     pub clip_flags: Vec<bool>,
     /// Whether each node participates in layout and hit testing.
     pub visible: Vec<bool>,
+    /// Node kinds parallel to the layout boxes.
+    pub kinds: Vec<NodeKind>,
     /// Number of effective nodes visited.
     pub nodes_visited: usize,
     /// Nodes processed in constraints-down pass.
@@ -671,6 +673,7 @@ pub fn compute_layout_hybrid(
         .collect();
     result.clip_flags = flat.iter().map(|node| node.properties.contains_key("clip.overflow")).collect();
     result.visible = flat.iter().map(|node| node.bool("visible") != Some(false)).collect();
+    result.kinds = flat.iter().map(|node| node.kind).collect();
     result.boxes = flat.iter().map(|node| node.rect).collect();
     result
 }
@@ -875,6 +878,9 @@ fn measure_node(
     column_gap: f32,
     columns: usize,
 ) -> (f32, f32) {
+    if node.bool("visible") == Some(false) {
+        return (0.0, 0.0);
+    }
     if node.kind == NodeKind::Text || node.kind == NodeKind::Run {
         let text = node.text("text").unwrap_or("");
         let font_size = node.number("font-size").unwrap_or(16.0).max(1.0);
