@@ -801,6 +801,15 @@ mod tests {
     }
 
     #[test]
+    fn hidden_ancestor_hides_descendant_text_from_search_index() {
+        let mut layout = test_layout();
+        layout.visible[1] = false;
+        let index = FlatTextIndex::from_layout(&layout);
+        assert!(index.full_text.is_empty());
+        assert!(index.spans.is_empty());
+    }
+
+    #[test]
     fn translation_round_trip_preserves_node_topology() {
         let mut index = FlatTextIndex::from_layout(&test_layout());
         let before = index.spans.iter().map(|span| span.node_idx).collect::<Vec<_>>();
