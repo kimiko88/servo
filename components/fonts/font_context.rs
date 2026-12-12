@@ -492,6 +492,52 @@ impl FontContext {
         )?)))
     }
 
+    /// Shape text with Servo's normal initial CSS font style.
+    ///
+    /// This is used by the explicitly declared SGBIN format, whose scene stores
+    /// a font family/size but does not contain a Stylo style tree. Fallback font
+    /// lookup and shaping are still delegated to Servo's FontContext and font
+    /// shaper; this method does not synthesize glyph ids or approximate advances.
+    pub fn shape_text_for_webrender_default(
+        &self,
+        text: &str,
+        font_size_px: f32,
+        painter_id: PainterId,
+    ) -> Option<WebRenderShapedText> {
+        use app_units::Au;
+        use style::properties::style_structs::Font as FontStyleStruct;
+        use crate::{ShapingFlags, ShapingOptions};
+
+        let first = text.chars().next()?;
+        let next = text.chars().nth(1);
+        let style = ServoArc::new(FontStyleStruct::initial_values().clone());
+        let font_group = self.font_group_with_size(
+            style.clone(),
+            Au::from_f32_px(font_size_px.max(1.0)),
+        );
+        let font = font_group.find_by_codepoint(
+            self,
+            first,
+            next,
+            icu_locale_core::subtags::Language::UNKNOWN,
+        )?;
+        let options = ShapingOptions {
+            letter_spacing: Au::zero(),
+            word_spacing: Au::zero(),
+            script: unicode_script::Script::from(first),
+            language: Atom::from("und"),
+            language_override: None,
+            ligatures: style.font_variant_ligatures,
+            numeric: style.font_variant_numeric,
+            east_asian: style.font_variant_east_asian,
+            feature_settings: style.font_feature_settings.clone(),
+            position: style.font_variant_position,
+            alternates: Default::default(),
+            flags: ShapingFlags::empty(),
+        };
+        Some(self.shape_text_for_webrender(&font, text, &options, painter_id))
+    }
+
     /// Shape a text run using Servo's cached Font shaper and return the
     /// WebRender font instance plus positioned glyph instances.
     ///
