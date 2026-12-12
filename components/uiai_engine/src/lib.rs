@@ -9,6 +9,8 @@
 pub mod html_css_converter;
 pub mod hybrid_scene;
 pub mod js_bridge;
+pub mod paint_emitter;
+pub mod pdf;
 pub mod sgbin;
 pub mod shared_bridge;
 pub mod servo_host;
@@ -30,6 +32,14 @@ pub use sgbin::{SceneGraphView, SgbinError};
 pub use shared_bridge::{
     build_legacy_handles, flag_index, HandleInterner, LegacyIdMap, MutationCmd, MutationOpcode,
     RingError, SharedBridge, SharedLayoutBox,
+};
+pub use paint_emitter::{
+    emit_paint_stream, verify_paint_stream_balance, ImageResource, LinearGradientResource,
+    PaintGradientStop, PaintOp, PaintOpcode, PaintResources, PaintStream, PaintStreamBuilder,
+    PaintStreamError, PathCommand, PathResource, TextRunResource, ANIMATED_LAYER,
+};
+pub use pdf::{
+    emit_paint_stream_pdf, emit_paginated_pdf_pages, PdfError, A4_HEIGHT_PT, A4_WIDTH_PT,
 };
 pub use servo_host::{
     snapshot_hydrated_scene, DocumentRepresentation, HydratedSnapshotCache,
