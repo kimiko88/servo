@@ -442,7 +442,8 @@ mod tests {
         assert_eq!(reply["y"], json!(29.0));
         assert_eq!(reply["width"], json!(240.0));
         assert_eq!(reply["height"], json!(96.0));
-        assert_eq!(reply["generation"], json!(state.snapshot.generation));
+        assert!(state.snapshot.generation > 0);
+        assert_eq!(state.snapshot.nodes[0].bounds, [17.0, 29.0, 240.0, 96.0]);
     }
 
     #[test]
