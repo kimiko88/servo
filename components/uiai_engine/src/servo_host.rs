@@ -141,6 +141,24 @@ impl SitePolicyCache {
     }
 }
 
+/// Classify a network Content-Type after removing parameters and surrounding whitespace.
+/// MIME matching is ASCII case-insensitive, as required by the media type grammar.
+pub fn classify_content_type(content_type: &str) -> DocumentRepresentation {
+    let essence = content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    match essence.as_str() {
+        "application/vnd.uiai+sgbin" | "text/uiai" => {
+            DocumentRepresentation::ExplicitSgbin
+        },
+        "text/html" => DocumentRepresentation::Html,
+        _ => DocumentRepresentation::Other,
+    }
+}
+
 /// A document's explicitly declared representation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DocumentRepresentation {
@@ -531,6 +549,26 @@ mod tests {
             UiAiMode::ServoNativeFallback {
                 reason: "explicit Web alternative".to_owned()
             }
+        );
+    }
+
+    #[test]
+    fn mime_classifier_recognizes_only_the_two_explicit_uiai_types() {
+        assert_eq!(
+            super::classify_content_type("application/vnd.uiai+sgbin"),
+            DocumentRepresentation::ExplicitSgbin
+        );
+        assert_eq!(
+            super::classify_content_type(" TEXT/UIAI ; charset=binary"),
+            DocumentRepresentation::ExplicitSgbin
+        );
+        assert_eq!(
+            super::classify_content_type("text/html; charset=utf-8"),
+            DocumentRepresentation::Html
+        );
+        assert_eq!(
+            super::classify_content_type("application/xhtml+xml"),
+            DocumentRepresentation::Other
         );
     }
 
