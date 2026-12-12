@@ -309,13 +309,14 @@ pub fn convert_html_fragment(
                 }
                 let Some(on_value) = on_value else { continue };
                 let Some(off_value) = off_value else { continue };
+                let target_property = state_variant_target_property(property);
                 state_variants[index].insert(
-                    format!("state.{class_name}.{property}.on"),
-                    css_value(on_value),
+                    format!("state.{class_name}.{target_property}.on"),
+                    state_variant_value(property, on_value),
                 );
                 state_variants[index].insert(
-                    format!("state.{class_name}.{property}.off"),
-                    css_value(off_value),
+                    format!("state.{class_name}.{target_property}.off"),
+                    state_variant_value(property, off_value),
                 );
                 state_changed = true;
             }
@@ -874,6 +875,29 @@ fn stateful_classes_in_rules(rules: &[CssRule]) -> Vec<String> {
     classes.sort();
     classes.dedup();
     classes
+}
+
+fn state_variant_target_property(property: &str) -> &'static str {
+    match property {
+        "align-items" => "align",
+        "justify-content" => "pack",
+        "z-index" => "z",
+        "overflow" => "clip.overflow",
+        "visibility" | "display" => "visible",
+        _ => property,
+    }
+}
+
+fn state_variant_value(property: &str, value: &str) -> PropertyValue {
+    match property {
+        "justify-content" => PropertyValue::String(map_justify(value).to_owned()),
+        "align-items" | "transform" | "display" | "overflow" => {
+            PropertyValue::String(value.to_owned())
+        },
+        "visibility" => PropertyValue::Bool(value != "hidden"),
+        "z-index" => css_value(value),
+        _ => css_value(value),
+    }
 }
 
 fn state_variant_properties() -> &'static [&'static str] {
