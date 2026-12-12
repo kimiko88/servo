@@ -492,6 +492,13 @@ impl Gui {
         window: &ServoShellWindow,
         headed_window: &headed_window::HeadedWindow,
     ) {
+        let open_webview_ids: HashSet<_> = window
+            .webviews()
+            .into_iter()
+            .map(|(webview_id, _)| webview_id)
+            .collect();
+        self.uiai_interactions
+            .retain(|webview_id, _| open_webview_ids.contains(webview_id));
         self.active_uiai_webview_id = window.active_webview().map(|webview| webview.id());
         if let Some(webview_id) = self.active_uiai_webview_id {
             if let Some(interaction) = self.uiai_interactions.get_mut(&webview_id) {
