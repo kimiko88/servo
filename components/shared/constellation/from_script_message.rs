@@ -843,6 +843,8 @@ pub enum ScriptToConstellationMessage {
     /// A UIAI pipeline requested deoptimization after a runtime compatibility trap.
     /// The explicit pipeline id is checked against the sender tuple by Constellation.
     UiAiRequestDeopt(PipelineId, crate::DeoptReason),
+    /// Record the initially selected native UIAI pipeline mode.
+    UiAiSetPipelineMode(PipelineId, crate::UiAiPipelineMode),
 
     /// A log entry, with the top-level browsing context id and thread name
     LogEntry(Option<ScriptEventLoopId>, Option<String>, LogEntry),
