@@ -64,6 +64,18 @@ pub enum DeoptReason {
     GeneratedContent,
     /// A CSS feature requires a compatibility path not implemented by the converter.
     UnsupportedCss,
+    /// Script called Element.attachShadow() on a UIAI legacy element.
+    AttachShadow,
+    /// A MutationObserver requested subtree/childList records.
+    MutationObserver,
+    /// getComputedStyle requested a property outside the supported UIAI style surface.
+    UnsupportedComputedStyle,
+    /// innerHTML contains a script element.
+    InnerHtmlScript,
+    /// A legacy DOM selector cannot be represented by the pre-interned lookup map.
+    UnsupportedSelector,
+    /// The JavaScript mutation ring overflowed or contained an invalid command.
+    SharedBridgeFailure,
 }
 
 /// The explicitly selected document pipeline.
@@ -76,6 +88,8 @@ pub enum UiAiPipelineMode {
     Probing,
     /// Use the validated SGBIN fast path.
     SgbinFastPath,
+    /// Leave the O(N) UIAI subset while preserving UIAI document semantics.
+    UiAiGeneral(DeoptReason),
     /// Keep the document on Servo's traditional HTML/CSS path.
     ServoFallback(DeoptReason),
 }
