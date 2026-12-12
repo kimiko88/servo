@@ -542,13 +542,241 @@ unsafe extern "C" fn sync_flush_fast(
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::CString;
     use std::mem::size_of;
+    use std::ptr;
 
-    use uiai_engine::{MutationCmd, SharedLayoutBox};
+    use js::jsapi::OnNewGlobalHookOption;
+    use js::jsapi::JS_NewPlainObject;
+    use js::jsval::UndefinedValue;
+    use js::rooted;
+    use js::rust::wrappers2::JS_NewGlobalObject;
+    use js::rust::{
+        evaluate_script, CompileOptionsWrapper, JSEngine, RealmOptions, Runtime,
+        SIMPLE_GLOBAL_CLASS,
+    };
+
+    use uiai_engine::{
+        ClassStateBinding, Constraints, MutationCmd, NodeKind, Property, PropertyValue,
+        ResolvedDocument, SceneNode, SharedLayoutBox, Signal,
+    };
+
+    use super::{define_object_property, install, UiAiScriptHost};
 
     #[test]
     fn shared_ffi_abi_matches_the_runtime_layout() {
         assert_eq!(size_of::<SharedLayoutBox>(), 16);
         assert_eq!(size_of::<MutationCmd>(), 16);
+    }
+
+    fn evaluate(cx: &mut JSContext, global: js::rust::HandleObject, source: &str) {
+        rooted!(&in(cx) let mut rval = UndefinedValue());
+        let options = CompileOptionsWrapper::new(
+            cx,
+            CString::new("uiai-bridge-e2e.js").expect("filename"),
+            1,
+        );
+        assert!(
+            evaluate_script(cx, global, source, rval.handle_mut(), options).is_ok(),
+            "SpiderMonkey failed to evaluate the UIAI end-to-end test source"
+        );
+    }
+
+    fn bridge_document() -> ResolvedDocument {
+        let mut document = ResolvedDocument::new();
+
+        let mut toggle = SceneNode::new(2, NodeKind::Button);
+        toggle.set_property(Property::new("tag", PropertyValue::String("button".into())));
+        toggle.set_property(Property::new("attr.id", PropertyValue::String("toggle-menu".into())));
+        toggle.set_property(Property::new("class", PropertyValue::String("menu-toggle".into())));
+        toggle.set_property(Property::new("text", PropertyValue::String("Menu".into())));
+        toggle.set_property(Property::new("width", PropertyValue::LengthU(72.0)));
+        toggle.set_property(Property::new("height", PropertyValue::LengthU(36.0)));
+
+        let mut drawer = SceneNode::new(3, NodeKind::Col);
+        drawer.set_property(Property::new("tag", PropertyValue::String("aside".into())));
+        drawer.set_property(Property::new("attr.id", PropertyValue::String("drawer".into())));
+        drawer.set_property(Property::new("class", PropertyValue::String("drawer open".into())));
+        drawer.set_property(Property::new("width", PropertyValue::LengthU(280.0)));
+        drawer.set_property(Property::new("height", PropertyValue::LengthU(300.0)));
+        drawer.set_property(Property::new("state.open", PropertyValue::SignalRef(0)));
+        drawer.set_property(Property::new("state.open.width.on", PropertyValue::LengthU(280.0)));
+        drawer.set_property(Property::new("state.open.width.off", PropertyValue::LengthU(0.0)));
+
+        let mut email = SceneNode::new(4, NodeKind::Input);
+        email.set_property(Property::new("tag", PropertyValue::String("input".into())));
+        email.set_property(Property::new("attr.id", PropertyValue::String("email".into())));
+        email.set_property(Property::new("attr.name", PropertyValue::String("email".into())));
+        email.set_property(Property::new("attr.value", PropertyValue::String(String::new())));
+        email.set_property(Property::new("width", PropertyValue::LengthU(220.0)));
+        email.set_property(Property::new("height", PropertyValue::LengthU(36.0)));
+
+        document.nodes[0].children = vec![1, 2, 3];
+        document.nodes.extend([toggle, drawer, email]);
+        document.signals.push(Signal::constant(1.0));
+        document.class_state_map.insert(ClassStateBinding {
+            stable_node_id: 3,
+            class_name: "open".into(),
+            signal_index: 0,
+            enabled: true,
+        });
+        document
+    }
+
+    #[test]
+    fn mozjs_external_arraybuffers_execute_runtime_shim_and_native_flush() {
+        // Keep the host declared before Runtime so the SpiderMonkey realm and its
+        // JSNative function are destroyed before the host's Box is released.
+        let mut host = UiAiScriptHost::new(
+            bridge_document(),
+            Constraints::new(640.0, 480.0),
+            2048,
+            32,
+        )
+        .expect("valid bridge host");
+
+        let engine = JSEngine::init().expect("initialize SpiderMonkey");
+        let mut runtime = Runtime::new(engine.handle());
+        let cx = runtime.cx();
+        let realm_options = RealmOptions::default();
+        rooted!(&in(cx) let global = unsafe {
+            JS_NewGlobalObject(
+                cx,
+                &SIMPLE_GLOBAL_CLASS,
+                ptr::null_mut(),
+                OnNewGlobalHookOption::FireOnNewGlobalHook,
+                &*realm_options,
+            )
+        });
+        assert!(!global.get().is_null());
+
+        rooted!(&in(cx) let document = JS_NewPlainObject(cx));
+        assert!(!document.get().is_null());
+        assert!(define_object_property(
+            cx,
+            global.handle(),
+            b"document\0",
+            document.handle(),
+        ));
+
+        let bootstrap = r#"
+            globalThis.__uiai_jobs = [];
+            globalThis.queueMicrotask = callback => __uiai_jobs.push(callback);
+            globalThis.__drainUiAiJobs = () => {
+                while (__uiai_jobs.length) __uiai_jobs.shift()();
+            };
+            globalThis.TextEncoder = class {
+                encodeInto(value, destination) {
+                    let written = 0;
+                    for (; written < value.length; written++) {
+                        const code = value.charCodeAt(written);
+                        if (code > 0x7f) break;
+                        destination[written] = code;
+                    }
+                    return { read: written, written };
+                }
+            };
+            globalThis.MutationObserver = class {
+                constructor(callback) { this.callback = callback; }
+                observe() {}
+                disconnect() {}
+                takeRecords() { return []; }
+            };
+            globalThis.getComputedStyle = () => ({});
+        "#;
+        evaluate(cx, global.handle(), bootstrap);
+
+        assert!(
+            install(cx, global.get(), &mut host),
+            "install the five external TypedArray views and JSNative"
+        );
+
+        // Mutations through JS and Rust must see the exact same backing bytes.
+        unsafe {
+            (&mut *host.shared.get()).layout_boxes[0].x = 19.0;
+        }
+        let external_buffer_check = r#"
+            if (!(__uiai_mem.layoutF32 instanceof Float32Array)) throw new Error("layout is not Float32Array");
+            if (!(__uiai_mem.mutationsU32 instanceof Uint32Array)) throw new Error("ring is not Uint32Array");
+            if (!(__uiai_mem.flagsU32 instanceof Uint32Array)) throw new Error("flags are not Uint32Array");
+            if (!(__uiai_mem.signalsF32 instanceof Float32Array)) throw new Error("signals are not Float32Array");
+            if (!(__uiai_mem.utf8U8 instanceof Uint8Array)) throw new Error("scratch is not Uint8Array");
+            if (__uiai_mem.layoutF32.buffer.byteLength !== __uiai_mem.layoutF32.length * 4) throw new Error("layout ArrayBuffer length");
+            if (__uiai_mem.layoutF32[0] !== 19) throw new Error("Rust-to-JS external bytes are not shared");
+            __uiai_mem.layoutF32[0] = 23;
+        "#;
+        evaluate(cx, global.handle(), external_buffer_check);
+        assert_eq!(host.shared().layout_boxes[0].x, 23.0, "JS-to-Rust external bytes are not shared");
+
+        evaluate(cx, global.handle(), include_str!("../../resources/uiai_runtime.js"));
+        evaluate(cx, global.handle(), include_str!("../../resources/legacy_dom_shim.js"));
+
+        // AT-05: 1,000 writes coalesce into one native batch. Clean box reads do
+        // not call JSNative because they read the external Float32Array directly.
+        evaluate(
+            cx,
+            global.handle(),
+            r#"
+                const before = uiai._stats();
+                for (let i = 0; i < 1000; i++) uiai.signals.set(0, i / 1000);
+                __drainUiAiJobs();
+                const afterWrite = uiai._stats();
+                if (afterWrite.flushCalls - before.flushCalls !== 1) throw new Error("AT-05 expected exactly one native flush");
+                const beforeReads = uiai._stats();
+                for (let i = 0; i < 1000; i++) uiai.layout.getBox(2);
+                const afterReads = uiai._stats();
+                if (afterReads.flushCalls !== beforeReads.flushCalls) throw new Error("AT-05 clean reads entered native code");
+                if (afterReads.cleanGeometryReads - beforeReads.cleanGeometryReads !== 1000) throw new Error("AT-05 clean read counter");
+            "#,
+        );
+
+        // AT-06: use a real JS event callback, a stateful CSS class signal, a
+        // forced synchronous layout read, and a UTF-8 input value mutation.
+        evaluate(
+            cx,
+            global.handle(),
+            r#"
+                const toggle = document.getElementById("toggle-menu");
+                const drawer = document.getElementById("drawer");
+                const email = document.getElementById("email");
+                if (!toggle || !drawer || !email) throw new Error("AT-06 legacy id lookup failed");
+                const initialWidth = drawer.getBoundingClientRect().width;
+                toggle.addEventListener("click", () => drawer.classList.toggle("open"));
+                const before = uiai._stats().flushCalls;
+                toggle.click();
+                email.value = "ada@example.test";
+                const updatedWidth = drawer.getBoundingClientRect().width;
+                if (initialWidth === updatedWidth) throw new Error("AT-06 drawer state did not update layout");
+                if (uiai._stats().flushCalls - before !== 1) throw new Error("AT-06 expected one forced synchronous flush");
+                __drainUiAiJobs();
+                if (email.value !== "ada@example.test") throw new Error("AT-06 input value update");
+            "#,
+        );
+
+        // AT-13: the compatibility traps write their exact shared deopt reason.
+        evaluate(
+            cx,
+            global.handle(),
+            r#"
+                const drawer = document.getElementById("drawer");
+                function expectTrap(run, reason, label) {
+                    __uiai_mem.flagsU32[2] = 0;
+                    __uiai_mem.flagsU32[3] = 0;
+                    run();
+                    if (__uiai_mem.flagsU32[2] !== 1 || __uiai_mem.flagsU32[3] !== reason) {
+                        throw new Error("AT-13 failed trap: " + label);
+                    }
+                }
+                expectTrap(() => drawer.attachShadow({mode:"open"}), 0x4201, "attachShadow");
+                expectTrap(() => document.write("legacy"), 0x4202, "document.write");
+                expectTrap(() => {
+                    const observer = new MutationObserver(() => {});
+                    observer.observe(drawer, {subtree:true, childList:true});
+                    observer.disconnect();
+                }, 0x4203, "MutationObserver");
+                expectTrap(() => { getComputedStyle(drawer).animationName; }, 0x4204, "getComputedStyle");
+                expectTrap(() => { drawer.innerHTML = "<script>throw 1</script>"; }, 0x4205, "innerHTML");
+            "#,
+        );
     }
 }
