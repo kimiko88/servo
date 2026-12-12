@@ -236,6 +236,7 @@ string            = '"', { string_char | escape }, '"' ;
 escape            = backslash, ( quote | backslash | "n" | "r" | "t" | "u", hex4 ) ;
 backslash         = ? U+005C REVERSE SOLIDUS ? ;
 quote             = ? U+0022 QUOTATION MARK ? ;
+string_char       = ? qualsiasi scalar value Unicode tranne virgolette, backslash e control character non escaped ? ;
 event_name        = identifier ;
 
 letter            = "A"…"Z" | "a"…"z" ;
@@ -392,7 +393,7 @@ Questa revisione definisce **SGBIN v1.1** per eliminare ambiguità sui conteggi 
 - Allineamento delle sezioni: 8 byte.
 - Dimensioni fisse: NodeArena record 32 byte; SignalTable record 32 byte; PropTable record 16 byte.
 - Gli offset sono relativi all'inizio del file, tranne gli offset stringa che sono relativi all'inizio della StringTable.
-- `total_bytes` è la dimensione esatta del file SGBIN.
+- `total_bytes` è la dimensione esatta del file SGBIN e MUST essere minore o uguale a `u32::MAX`, perché tutti gli offset/length di sezione v1.1 sono a 32 bit.
 - Un reader che non supporta la versione dichiarata deve rifiutare il blob con errore di versione, non tentare una decodifica permissiva.
 - Ogni writer deve emettere un layout canonico, con padding nullo e ordine delle sezioni prescritto.
 
@@ -470,7 +471,7 @@ Semantica:
 - Per la radice `subtree_bytes = node_count * 32`.
 - `prop_start` e `prop_count` identificano un intervallo contiguo di PropTable.
 - `node_kind` deve essere un valore registrato per la versione del linguaggio; kind sconosciuti sono rifiutati.
-- `flags` può contenere soltanto bit definiti dalla versione; bit sconosciuti sono rifiutati.
+- `flags` MUST essere zero in v1.1; bit diversi da zero sono rifiutati.
 
 ### 7.5 SignalTable — record di 32 byte
 
@@ -510,13 +511,16 @@ Enumerazioni v1.1:
 | 0x08 | `value_payload` | u64 | 8 |
 
 - `key_string_rel` è relativo all'inizio della StringTable e deve puntare all'inizio di una string entry valida.
-- `value_kind` v1.1: 0 = Bool, 1 = I64, 2 = F32, 3 = StringRef, 4 = NodeRef, 5 = Null.
-- Bool ammette soltanto 0 o 1 nei 64 bit del payload.
-- I64 usa two's complement little-endian.
+- `value_kind` v1.1: 0 = Bool, 1 = I64, 2 = F32, 3 = StringRef, 4 = NodeRef, 5 = Null, 6 = ColorRGBA8, 7 = LengthU, 8 = PercentF32, 9 = DurationMs, 10 = AngleRadF32, 11 = GridTrackFrF32, 12 = SignalRef.
+- Bool ammette soltanto 0 o 1 nell'intero payload a 64 bit.
+- I64 usa rappresentazione two's complement little-endian.
 - F32 usa i 32 bit meno significativi; i 32 bit più significativi devono essere zero; NaN e Infinity sono rifiutati.
 - StringRef usa i 32 bit meno significativi come offset relativo alla StringTable; i bit alti devono essere zero.
-- NodeRef usa i 32 bit meno significativi come indice NodeArena; i bit alti devono essere zero.
+- NodeRef e SignalRef usano i 32 bit meno significativi come indice della rispettiva tabella; i bit alti devono essere zero.
 - Null richiede payload zero.
+- ColorRGBA8 usa i 32 bit meno significativi come byte RGBA nell'ordine R, G, B, A; i bit alti devono essere zero.
+- LengthU è un F32 finito espresso in unità logiche UIAI; PercentF32 è un F32 finito normalizzato con 1.0 = 100%; AngleRadF32 è espresso in radianti; GridTrackFrF32 è un coefficiente fr non negativo. Per tutti, i bit alti del payload devono essere zero.
+- DurationMs è un intero u32 di millisecondi nei 32 bit meno significativi; i bit alti devono essere zero.
 - `flags` deve essere zero in v1.1.
 - Ogni proprietà appartiene a un solo nodo; gli intervalli indicati dai nodi devono coprire PropTable senza overlap e senza record orfani.
 - Un nodo non può dichiarare due volte la stessa chiave proprietà.
@@ -556,8 +560,9 @@ La validazione deve avvenire prima di esporre qualunque vista o riferimento:
 9. Verifica UTF-8 e boundary esatti delle string entry.
 10. Verifica finitezza dei floating point e domini dei valori.
 11. Verifica grafo ad albero: niente cicli, nodi irraggiungibili, figli condivisi illegali o fratelli duplicati.
-12. Verifica `subtree_bytes`, traversal pre-order, root e profondità.
-13. Verifica unicità di `stable_node_id` e delle chiavi di proprietà per nodo.
+12. Verifica che il grafo dei segnali non contenga cicli.
+13. Verifica `subtree_bytes`, traversal pre-order, root e profondità.
+14. Verifica unicità di `stable_node_id` e delle chiavi di proprietà per nodo.
 
 I limiti devono essere configurabili e avere default conservativi: dimensione massima blob, nodi, proprietà, segnali, string table, lunghezza di una singola stringa e profondità massima. Il superamento produce errore esplicito, non troncamento.
 
