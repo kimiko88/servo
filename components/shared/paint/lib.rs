@@ -340,6 +340,20 @@ impl CrossProcessPaintApi {
         Self(callback)
     }
 
+    /// Submit an initial validated UIAI paint scene to the owning Painter.
+    pub fn send_ui_ai_paint_stream(&self, message: UiAiPaintStream) {
+        if let Err(error) = self.0.send(PaintMessage::UiAiPaintStream(message)) {
+            warn!("Error sending UIAI paint stream: {error}");
+        }
+    }
+
+    /// Update existing UIAI GPU bindings without rebuilding its display list.
+    pub fn send_ui_ai_dynamic_update(&self, message: UiAiDynamicUpdate) {
+        if let Err(error) = self.0.send(PaintMessage::UiAiDynamicUpdate(message)) {
+            warn!("Error sending UIAI dynamic update: {error}");
+        }
+    }
+
     /// Inform WebRender of the existence of this pipeline.
     pub fn send_initial_transaction(&self, webview_id: WebViewId, pipeline: WebRenderPipelineId) {
         if let Err(e) = self
