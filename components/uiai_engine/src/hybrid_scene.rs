@@ -783,6 +783,7 @@ fn value_to_layout(value: SgbinValueRef<'_>) -> LayoutValue {
         | SgbinValueRef::LengthU(value)
         | SgbinValueRef::AngleRadF32(value)
         | SgbinValueRef::GridTrackFrF32(value) => LayoutValue::Number(value),
+        SgbinValueRef::PercentF32(value) => LayoutValue::Percent(value),
         SgbinValueRef::I64(value) => LayoutValue::Number(value as f32),
         SgbinValueRef::DurationMs(value) => LayoutValue::Number(value as f32),
         SgbinValueRef::String(value) => LayoutValue::Text(value.to_owned()),
