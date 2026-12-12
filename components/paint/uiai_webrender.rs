@@ -133,14 +133,14 @@ impl UiAiDynamicPropertyKeys {
             .opacities
             .iter()
             .filter_map(|(node, value)| {
-                self.floats.get(node).copied().map(|key| key.with(*value))
+                self.floats.get(node).copied().map(|key| WrPropertyValue { key, value: *value })
             })
             .collect();
         let colors = values
             .colors
             .iter()
             .filter_map(|(node, value)| {
-                self.colors.get(node).copied().map(|key| key.with(*value))
+                self.colors.get(node).copied().map(|key| WrPropertyValue { key, value: *value })
             })
             .collect();
         DynamicProperties {
