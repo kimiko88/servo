@@ -24,6 +24,9 @@ fn test_document() -> ResolvedDocument {
     drawer.set_property(Property::new("width", PropertyValue::LengthU(280.0)));
     drawer.set_property(Property::new("height", PropertyValue::LengthU(400.0)));
     drawer.set_property(Property::new("align", PropertyValue::String("stretch".into())));
+    drawer.set_property(Property::new("state.open", PropertyValue::SignalRef(0)));
+    drawer.set_property(Property::new("state.open.width.on", PropertyValue::LengthU(280.0)));
+    drawer.set_property(Property::new("state.open.width.off", PropertyValue::LengthU(0.0)));
 
     let mut email = SceneNode::new(4, uiai_engine::NodeKind::Input);
     email.set_property(Property::new("tag", PropertyValue::String("input".into())));
@@ -118,16 +121,6 @@ fn at_06_toggle_menu_updates_drawer_geometry_and_email_input() {
             arg1: 0,
         },
     );
-    shared.write_command(
-        1,
-        MutationCmd {
-            opcode: MutationOpcode::SetWidth as u16,
-            flags: 1,
-            target_idx: 2,
-            arg0: 120.0_f32.to_bits(),
-            arg1: 0,
-        },
-    );
     let email = b"ada@example.test";
     shared.utf8_scratch[..email.len()].copy_from_slice(email);
     shared.write_command(
@@ -143,7 +136,7 @@ fn at_06_toggle_menu_updates_drawer_geometry_and_email_input() {
 
     let dirty = flush_cmd_ring(
         &mut shared,
-        3,
+        2,
         &mut scene,
         Constraints::new(1280.0, 900.0),
     );
@@ -157,7 +150,7 @@ fn at_06_toggle_menu_updates_drawer_geometry_and_email_input() {
     );
     assert_eq!(layout.error, None);
     assert!(layout.stable_node_ids.contains(&3));
-    assert_eq!(layout.boxes[2].width, 120.0);
+    assert_eq!(layout.boxes[2].width, 0.0);
 
     let dispatched = uiai_engine::dispatch_input_event(
         &layout,
