@@ -821,11 +821,21 @@ mod tests {
             cx,
             global.handle(),
             r#"(() => {
+                if (uiai.signals.get(0) !== 1) throw new Error("signal initial value");
+                let signalNotifications = 0;
+                let flushNotifications = 0;
+                uiai.signals.subscribe(0, value => {
+                    signalNotifications++;
+                    if (value !== 0.999) throw new Error("signal subscriber value");
+                });
+                uiai.on("flush", () => flushNotifications++);
                 const before = uiai._stats();
                 for (let i = 0; i < 1000; i++) uiai.signals.set(0, i / 1000);
                 __drainUiAiJobs();
                 const afterWrite = uiai._stats();
                 if (afterWrite.flushCalls - before.flushCalls !== 1) throw new Error("AT-05 expected exactly one native flush");
+                if (uiai.signals.get(0) !== 0.999) throw new Error("signal getter after write");
+                if (signalNotifications !== 1 || flushNotifications !== 1) throw new Error("uiai subscribe/on notifications");
                 const beforeReads = uiai._stats();
                 for (let i = 0; i < 1000; i++) uiai.layout.getBox(2);
                 const afterReads = uiai._stats();
