@@ -46,6 +46,7 @@ use euclid::{Length, Point2D, Rect, Scale, Size2D};
 ))]
 use log::info;
 use log::warn;
+use uiai_engine::{HybridLayoutResult, PaintOp};
 use servo::{
     DeviceIndependentPixel, DevicePixel, EmbedderControlId, Image, LoadStatus,
     OffscreenRenderingContext, PixelFormat, RenderingContext, TooltipControl, WebView, WebViewId,
@@ -58,6 +59,7 @@ use winit::window::Window;
 use crate::desktop::event_loop::AppEvent;
 use crate::desktop::headed_window::{self, TOOLTIP_DELAY};
 use crate::desktop::webview_widget::WebViewWidget;
+use crate::desktop::uiai_interaction::UiAiInteraction;
 use crate::running_app_state::{RunningAppState, UserInterfaceCommand};
 use crate::window::{ServoShellWindow, TopLevelWebViewCreationRequest};
 
@@ -113,6 +115,11 @@ pub struct Gui {
     /// focus, so that application focus can be re-set to the [`WebViewWidget`] once the application
     /// regains system focus.
     webview_widget_focused: bool,
+
+    /// Native UIAI text/search state. It is populated by the SGBIN layout host.
+    uiai_interaction: UiAiInteraction,
+    uiai_find_query: String,
+    uiai_find_needs_focus: bool,
 }
 
 fn truncate_with_ellipsis(input: &str, max_length: usize) -> String {
@@ -291,6 +298,9 @@ impl Gui {
             sent_webview_accesskit_trees: Default::default(),
             pending_accesskit_updates: vec![],
             webview_widget_focused: false,
+            uiai_interaction: UiAiInteraction::default(),
+            uiai_find_query: String::new(),
+            uiai_find_needs_focus: false,
         }
     }
 
@@ -302,6 +312,39 @@ impl Gui {
     /// See [`webview_widget_focused`](#structfield.webview_widget_focused)
     pub(crate) fn set_webview_widget_focused(&mut self, focused: bool) {
         self.webview_widget_focused = focused;
+    }
+
+    pub(crate) fn open_uiai_find(&mut self) {
+        self.uiai_interaction.open_find();
+        self.uiai_find_needs_focus = true;
+    }
+
+    pub(crate) fn has_uiai_selection(&self) -> bool {
+        self.uiai_interaction.has_selection()
+    }
+
+    pub(crate) fn copy_uiai_selected_to_clipboard(&self) -> Result<(), String> {
+        self.uiai_interaction.copy_selected_to_clipboard()
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn install_uiai_layout(&mut self, layout: &HybridLayoutResult) {
+        self.uiai_interaction.install_layout(layout);
+        self.uiai_interaction.search(&self.uiai_find_query, false);
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn select_uiai_range(
+        &mut self,
+        start_xy: (f32, f32),
+        end_xy: (f32, f32),
+    ) -> bool {
+        self.uiai_interaction.select_range(start_xy, end_xy)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn take_uiai_highlight_paint_ops(&self) -> Vec<PaintOp> {
+        self.uiai_interaction.highlight_paint_ops()
     }
 
     pub(crate) fn on_window_event(
@@ -579,6 +622,35 @@ impl Gui {
                         },
                     );
                 });
+
+                if self.uiai_interaction.find_visible() {
+                    let mut close_find = false;
+                    Panel::top("uiai_find").show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Find in page");
+                            let response = ui.add(
+                                egui::TextEdit::singleline(&mut self.uiai_find_query)
+                                    .desired_width(260.0)
+                                    .hint_text("Search page text"),
+                            );
+                            if self.uiai_find_needs_focus {
+                                response.request_focus();
+                                self.uiai_find_needs_focus = false;
+                            }
+                            if response.changed() {
+                                self.uiai_interaction.search(&self.uiai_find_query, false);
+                            }
+                            ui.label(format!("{} matches", self.uiai_interaction.match_count()));
+                            if ui.button("×").clicked() {
+                                close_find = true;
+                            }
+                        });
+                    });
+                    if close_find {
+                        self.uiai_interaction.close_find();
+                        self.uiai_find_query.clear();
+                    }
+                }
 
                 // A simple Tab header strip
                 let outer = Panel::top("tabs").show(ctx, |ui| {
