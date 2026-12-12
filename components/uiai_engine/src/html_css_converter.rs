@@ -248,29 +248,81 @@ pub fn convert_html_fragment(
 
     let mut styles = vec![ComputedStyle::new(); dom.len()];
     for (index, node) in dom.iter().enumerate() {
-        if node.tag == "#text" {
+        if node.tag != "#text" {
+            styles[index] = compute_style_for_element(index, &dom, &rules);
+        }
+    }
+
+    // Precompile both sides of each recognized class-state selector. Each
+    // element receives only state classes whose rules affect its computed style,
+    // plus state classes already present in its source class attribute.
+    let candidate_states = stateful_classes_in_rules(&rules);
+    let mut state_classes = vec![Vec::<(String, bool)>::new(); dom.len()];
+    let mut state_variants = vec![BTreeMap::<String, PropertyValue>::new(); dom.len()];
+    for index in 0..dom.len() {
+        if dom[index].tag == "#text" {
             continue;
         }
-        let mut winners = BTreeMap::<String, Winner>::new();
-        for rule in &rules {
-            if selector_matches(&rule.selector, index, &dom) {
-                for declaration in &rule.declarations {
-                    choose_declaration(&mut winners, &declaration.name, &declaration.value, rule.specificity, declaration.important);
+        let current_classes: std::collections::HashSet<&str> =
+            dom[index].attr("class").unwrap_or_default().split_ascii_whitespace().collect();
+        let mut candidates = candidate_states.clone();
+        for class_name in &current_classes {
+            if stateful_class(class_name) && !candidates.iter().any(|entry| entry == class_name) {
+                candidates.push((*class_name).to_owned());
+            }
+        }
+        candidates.sort();
+        candidates.dedup();
+
+        for class_name in candidates {
+            let enabled = current_classes.contains(class_name.as_str());
+            let mut dom_on = dom.clone();
+            let mut on_classes: Vec<String> = dom_on[index]
+                .attr("class")
+                .unwrap_or_default()
+                .split_ascii_whitespace()
+                .map(str::to_owned)
+                .collect();
+            if !on_classes.iter().any(|value| value == &class_name) {
+                on_classes.push(class_name.clone());
+            }
+            dom_on[index].attrs.insert("class".to_owned(), on_classes.join(" "));
+            let on_style = compute_style_for_element(index, &dom_on, &rules);
+
+            let mut dom_off = dom.clone();
+            let off_classes: Vec<String> = dom_off[index]
+                .attr("class")
+                .unwrap_or_default()
+                .split_ascii_whitespace()
+                .filter(|value| *value != class_name)
+                .map(str::to_owned)
+                .collect();
+            dom_off[index].attrs.insert("class".to_owned(), off_classes.join(" "));
+            let off_style = compute_style_for_element(index, &dom_off, &rules);
+
+            let mut state_changed = false;
+            for property in state_variant_properties() {
+                let on_value = on_style.get(*property);
+                let off_value = off_style.get(*property);
+                if on_value == off_value {
+                    continue;
                 }
-            }
-        }
-        if let Some(inline) = node.attr("style") {
-            for declaration in parse_declarations(inline) {
-                choose_declaration(
-                    &mut winners,
-                    &declaration.name,
-                    &declaration.value,
-                    Specificity { inline: 1, id: 0, class_attr_pseudo: 0, tag: 0, order: u32::MAX },
-                    declaration.important,
+                let Some(on_value) = on_value else { continue };
+                let Some(off_value) = off_value else { continue };
+                state_variants[index].insert(
+                    format!("state.{class_name}.{property}.on"),
+                    css_value(on_value),
                 );
+                state_variants[index].insert(
+                    format!("state.{class_name}.{property}.off"),
+                    css_value(off_value),
+                );
+                state_changed = true;
+            }
+            if enabled || state_changed {
+                state_classes[index].push((class_name, enabled));
             }
         }
-        styles[index] = winners.into_iter().map(|(name, winner)| (name, winner.value)).collect();
     }
 
     normalize_sibling_margins(&dom, &mut styles, &mut report);
@@ -305,7 +357,7 @@ pub fn convert_html_fragment(
     let mut root_children = Vec::new();
     for child in &dom[0].children {
         if let Some(node) = lower_node(
-            *child, &dom, &styles, &mut next_id, &mut document.signals,
+            *child, &dom, &styles, &state_classes, &state_variants, &mut next_id, &mut document.signals,
             &mut state_bindings, &mut report,
         )? {
             root_children.push(node);
@@ -348,6 +400,8 @@ fn lower_node(
     dom_index: usize,
     dom: &[DomNode],
     styles: &[ComputedStyle],
+    state_classes: &[Vec<(String, bool)>],
+    state_variants: &[BTreeMap<String, PropertyValue>],
     next_id: &mut u32,
     signals: &mut Vec<Signal>,
     states: &mut Vec<ClassStateBinding>,
@@ -439,17 +493,27 @@ fn lower_node(
 
     if let Some(classes) = element.attr("class") {
         node.set("class", PropertyValue::String(classes.to_owned()));
-        for class_name in classes.split_ascii_whitespace().filter(|name| stateful_class(name)) {
-            let signal_index = u32::try_from(signals.len()).map_err(|_| ConversionError::TooManyNodes)?;
-            signals.push(Signal::constant(1.0));
-            node.set(format!("state.{class_name}"), PropertyValue::SignalRef(signal_index));
-            states.push(ClassStateBinding {
-                stable_node_id: node.stable_id,
-                class_name: class_name.to_owned(),
-                signal_index,
-                enabled: true,
-            });
+    }
+    for (class_name, enabled) in state_classes.get(dom_index).into_iter().flatten() {
+        let signal_index = u32::try_from(signals.len()).map_err(|_| ConversionError::TooManyNodes)?;
+        signals.push(Signal::constant(if *enabled { 1.0 } else { 0.0 }));
+        node.set(
+            format!("state.{class_name}"),
+            PropertyValue::SignalRef(signal_index),
+        );
+        if let Some(variants) = state_variants.get(dom_index) {
+            for (key, value) in variants.iter().filter(|(key, _)| {
+                key.starts_with(&format!("state.{class_name}."))
+            }) {
+                node.set(key.clone(), value.clone());
+            }
         }
+        states.push(ClassStateBinding {
+            stable_node_id: node.stable_id,
+            class_name: class_name.clone(),
+            signal_index,
+            enabled: *enabled,
+        });
     }
 
     if element.tag == "img" {
@@ -470,7 +534,7 @@ fn lower_node(
     }
 
     for child in &element.children {
-        if let Some(lowered) = lower_node(*child, dom, styles, next_id, signals, states, report)? {
+        if let Some(lowered) = lower_node(*child, dom, styles, state_classes, state_variants, next_id, signals, states, report)? {
             node.children.push(lowered);
         }
     }
@@ -737,6 +801,89 @@ fn map_justify(value: &str) -> &str {
         "end" | "flex-end" => "end",
         _ => "start",
     }
+}
+
+fn compute_style_for_element(
+    index: usize,
+    dom: &[DomNode],
+    rules: &[CssRule],
+) -> ComputedStyle {
+    let node = &dom[index];
+    let mut winners = BTreeMap::<String, Winner>::new();
+    for rule in rules {
+        if selector_matches(&rule.selector, index, dom) {
+            for declaration in &rule.declarations {
+                choose_declaration(
+                    &mut winners,
+                    &declaration.name,
+                    &declaration.value,
+                    rule.specificity,
+                    declaration.important,
+                );
+            }
+        }
+    }
+    if let Some(inline) = node.attr("style") {
+        for declaration in parse_declarations(inline) {
+            choose_declaration(
+                &mut winners,
+                &declaration.name,
+                &declaration.value,
+                Specificity {
+                    inline: 1,
+                    id: 0,
+                    class_attr_pseudo: 0,
+                    tag: 0,
+                    order: u32::MAX,
+                },
+                declaration.important,
+            );
+        }
+    }
+    winners
+        .into_iter()
+        .map(|(name, winner)| (name, winner.value))
+        .collect()
+}
+
+fn stateful_classes_in_rules(rules: &[CssRule]) -> Vec<String> {
+    let mut classes = Vec::new();
+    for rule in rules {
+        let chars: Vec<char> = rule.selector.chars().collect();
+        let mut index = 0;
+        while index < chars.len() {
+            if chars[index] != '.' {
+                index += 1;
+                continue;
+            }
+            index += 1;
+            let start = index;
+            while index < chars.len()
+                && (chars[index].is_ascii_alphanumeric() || matches!(chars[index], '-' | '_'))
+            {
+                index += 1;
+            }
+            if start != index {
+                let class_name: String = chars[start..index].iter().collect();
+                if stateful_class(&class_name) {
+                    classes.push(class_name);
+                }
+            }
+        }
+    }
+    classes.sort();
+    classes.dedup();
+    classes
+}
+
+fn state_variant_properties() -> &'static [&'static str] {
+    &[
+        "width", "height", "min-width", "min-height", "max-width", "max-height",
+        "gap", "row-gap", "column-gap", "padding", "padding-top", "padding-right",
+        "padding-bottom", "padding-left", "opacity", "transform", "display",
+        "visibility", "z-index", "position", "top", "right", "bottom", "left",
+        "align-items", "justify-content", "overflow",
+    ]
 }
 
 fn choose_declaration(
