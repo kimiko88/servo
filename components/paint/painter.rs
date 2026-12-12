@@ -43,7 +43,7 @@ use servo_geometry::DeviceIndependentPixel;
 use smallvec::SmallVec;
 use style_traits::CSSPixel;
 use webrender::{
-    DisplayListBuilder, MemoryReport, ONE_TIME_USAGE_HINT, RenderApi, RenderBackendHooks, ResourceUpdate,
+    MemoryReport, ONE_TIME_USAGE_HINT, RenderApi, RenderBackendHooks, ResourceUpdate,
     SceneBuilderHooks, ShaderPrecacheFlags, Transaction, UploadMethod,
 };
 use webrender_api::units::{
