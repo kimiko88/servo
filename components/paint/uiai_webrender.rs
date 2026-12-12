@@ -1,0 +1,651 @@
+//! UIAI PaintOp to WebRender 0.70 display-list and dynamic-property adapter.
+//!
+//! WebRender receives one flat, linearly traversed PaintOp stream. Servo's
+//! FontContext is used to shape text and allocate font-instance resources;
+//! image/path keys are resolved by the owning Painter's existing caches.
+
+use std::collections::HashMap;
+
+use fonts::{FontContext, FontRef, ShapingOptions, WebRenderShapedText};
+use servo_base::id::PainterId;
+use uiai_engine::{
+    LinearGradientResource, PaintOpcode, PaintOp, PaintPathResource, PaintResources,
+    PaintStream, PathResource, TextRunResource, ANIMATED_LAYER,
+};
+use webrender_api::units::{
+    LayoutPoint, LayoutRect, LayoutSize, LayoutTransform, LayoutVector2D,
+};
+use webrender_api::{
+    AlphaType, BorderDetails, BorderRadius, BorderSide, BorderStyle, ColorF,
+    CommonItemProperties, ComplexClipRegion, DisplayListBuilder, DynamicProperties,
+    ExtendMode, FilterOp, FontInstanceKey, GlyphOptions, GradientStop, ImageKey,
+    ImageRendering, LayoutSideOffsets, MixBlendMode, NormalBorder, PrimitiveFlags,
+    PropertyBinding, PropertyBindingKey, PropertyValue, RasterSpace, ReferenceFrameKind,
+    Shadow, SpaceAndClipInfo, SpatialId, SpatialTreeItemKey, StackingContextFlags,
+    TransformStyle, Transaction,
+};
+
+/// Resolved font plus the style-derived shaping options for one text resource.
+#[derive(Clone)]
+pub struct TextFontBinding {
+    /// Resolved Servo font from FontGroup/FontContext.
+    pub font: FontRef,
+    /// Shaping options from the computed text style.
+    pub shaping: ShapingOptions,
+}
+
+/// Shape all text resources through Servo's FontContext. The caller provides
+/// resolved FontRefs/ShapingOptions produced by the normal font/style pipeline.
+pub fn shape_text_resources(
+    font_context: &FontContext,
+    stream: &PaintStream,
+    font_bindings: &HashMap<u32, TextFontBinding>,
+    painter_id: PainterId,
+) -> Result<HashMap<u32, WebRenderShapedText>, UiAiWebRenderError> {
+    let mut shaped = HashMap::with_capacity(stream.resources.text_runs.len());
+    for (index, run) in stream.resources.text_runs.iter().enumerate() {
+        let binding = font_bindings
+            .get(&(index as u32))
+            .ok_or(UiAiWebRenderError::MissingFontBinding(index as u32))?;
+        let result = font_context.shape_text_for_webrender(
+            &binding.font,
+            &run.text,
+            &binding.shaping,
+            painter_id,
+        );
+        shaped.insert(index as u32, result);
+    }
+    Ok(shaped)
+}
+
+/// Resolve an image or rasterized path through the Painter's existing resource
+/// cache. Implementations must not allocate a new image on every display-list
+/// rebuild; stable resource ids should return stable ImageKeys.
+pub trait UiAiImageKeyResolver {
+    /// Resolve a source image from Servo's image cache.
+    fn resolve_image(&mut self, resource_id: &str) -> Option<ImageKey>;
+
+    /// Rasterize a vector path into a cached WebRender image or blob image.
+    fn rasterize_path(
+        &mut self,
+        resource: &PathResource,
+        bounds: LayoutRect,
+    ) -> Option<ImageKey>;
+}
+
+/// Stable WebRender property keys used by animated layer/transform PaintOps.
+#[derive(Clone, Debug, Default)]
+pub struct UiAiDynamicPropertyKeys {
+    transforms: HashMap<u32, PropertyBindingKey<LayoutTransform>>,
+    floats: HashMap<u32, PropertyBindingKey<f32>>,
+    colors: HashMap<u32, PropertyBindingKey<ColorF>>,
+}
+
+impl UiAiDynamicPropertyKeys {
+    /// Stable transform key for a dense node identity.
+    pub fn transform_key(&mut self, node_idx: u32) -> PropertyBindingKey<LayoutTransform> {
+        *self.transforms.entry(node_idx).or_insert_with(|| {
+            PropertyBindingKey::new(u64::from(node_idx).wrapping_mul(3).wrapping_add(1))
+        })
+    }
+
+    /// Stable opacity key for a dense node identity.
+    pub fn opacity_key(&mut self, node_idx: u32) -> PropertyBindingKey<f32> {
+        *self.floats.entry(node_idx).or_insert_with(|| {
+            PropertyBindingKey::new(u64::from(node_idx).wrapping_mul(3).wrapping_add(2))
+        })
+    }
+
+    /// Stable colour key for a dense node identity.
+    pub fn color_key(&mut self, node_idx: u32) -> PropertyBindingKey<ColorF> {
+        *self.colors.entry(node_idx).or_insert_with(|| {
+            PropertyBindingKey::new(u64::from(node_idx).wrapping_mul(3).wrapping_add(3))
+        })
+    }
+
+    /// Create a WebRender DynamicProperties payload for only the keys changed
+    /// in this compositor tick.
+    pub fn dynamic_properties(&self, values: &UiAiDynamicValues) -> DynamicProperties {
+        let transforms = values
+            .transforms
+            .iter()
+            .filter_map(|(node, value)| {
+                self.transforms.get(node).copied().map(|key| key.with(*value))
+            })
+            .collect();
+        let floats = values
+            .opacities
+            .iter()
+            .filter_map(|(node, value)| {
+                self.floats.get(node).copied().map(|key| key.with(*value))
+            })
+            .collect();
+        let colors = values
+            .colors
+            .iter()
+            .filter_map(|(node, value)| {
+                self.colors.get(node).copied().map(|key| key.with(*value))
+            })
+            .collect();
+        DynamicProperties {
+            transforms,
+            floats,
+            colors,
+        }
+    }
+}
+
+/// Values sampled from the UIAI spring/animation runtime for this frame.
+#[derive(Clone, Debug, Default)]
+pub struct UiAiDynamicValues {
+    /// Per-node transform values.
+    pub transforms: Vec<(u32, LayoutTransform)>,
+    /// Per-node opacity values.
+    pub opacities: Vec<(u32, f32)>,
+    /// Per-node colour values.
+    pub colors: Vec<(u32, ColorF)>,
+}
+
+/// Render counters used by the AT-02 acceptance test and performance telemetry.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct UiAiRenderCounters {
+    /// Hybrid layout invocations.
+    pub layout_invocations: u64,
+    /// Display list rebuilds.
+    pub display_list_rebuilds: u64,
+    /// Dynamic-properties transactions.
+    pub dynamic_property_updates: u64,
+}
+
+/// Result of translating one stream.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct UiAiDisplayListStats {
+    /// Number of paint ops consumed.
+    pub operations: usize,
+    /// Rectangles emitted.
+    pub rectangles: usize,
+    /// Borders emitted.
+    pub borders: usize,
+    /// Gradients emitted.
+    pub gradients: usize,
+    /// Text runs emitted.
+    pub text_runs: usize,
+    /// Images emitted.
+    pub images: usize,
+    /// Paths emitted as cached raster images.
+    pub paths: usize,
+    /// Layer contexts emitted.
+    pub layers: usize,
+    /// Spatial reference frames emitted.
+    pub transforms: usize,
+    /// Clip definitions emitted.
+    pub clips: usize,
+}
+
+/// Errors returned by the real WebRender translator.
+#[derive(Debug)]
+pub enum UiAiWebRenderError {
+    /// PaintStream validation failed.
+    InvalidStream(String),
+    /// A font resource has not been resolved by Servo's font/layout pipeline.
+    MissingFontBinding(u32),
+    /// Text stream has no FontContext-shaped glyph run.
+    MissingShapedText(u32),
+    /// A source image cannot be found in Servo's image cache.
+    MissingImage(String),
+    /// Path rasterization failed or did not return a cached ImageKey.
+    PathRasterizationFailed(u32),
+    /// A stream stack pop does not match the corresponding WebRender scope.
+    StackMismatch,
+    /// Operation references an invalid paint resource.
+    ResourceOutOfBounds(u32),
+}
+
+impl std::fmt::Display for UiAiWebRenderError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{self:?}")
+    }
+}
+
+impl std::error::Error for UiAiWebRenderError {}
+
+/// Translate an entire balanced PaintStream in one linear pass.
+///
+/// The builder is owned by Servo's Painter so the resulting BuiltDisplayList
+/// is submitted through the existing WebRender RenderApi/Transaction path.
+pub fn translate_paint_stream(
+    builder: &mut DisplayListBuilder,
+    pipeline_spatial_id: SpatialId,
+    viewport: LayoutRect,
+    stream: &PaintStream,
+    shaped_text: &HashMap<u32, WebRenderShapedText>,
+    image_keys: &mut dyn UiAiImageKeyResolver,
+    dynamic_keys: &mut UiAiDynamicPropertyKeys,
+) -> Result<UiAiDisplayListStats, UiAiWebRenderError> {
+    stream
+        .validate()
+        .map_err(|error| UiAiWebRenderError::InvalidStream(error.to_string()))?;
+
+    let mut stats = UiAiDisplayListStats {
+        operations: stream.ops.len(),
+        ..UiAiDisplayListStats::default()
+    };
+    let mut current_spatial = pipeline_spatial_id;
+    let mut clip_chain = None;
+    let mut clip_stack: Vec<Option<webrender_api::ClipChainId>> = Vec::new();
+    let mut spatial_stack = Vec::new();
+    let mut layer_stack = Vec::new();
+
+    for operation in &stream.ops {
+        let kind = operation
+            .kind()
+            .map_err(|error| UiAiWebRenderError::InvalidStream(error.to_string()))?;
+        let bounds = op_rect(operation);
+        let common = CommonItemProperties {
+            clip_rect: viewport,
+            clip_chain_id: clip_chain.unwrap_or(webrender_api::ClipChainId::INVALID),
+            spatial_id: current_spatial,
+            flags: PrimitiveFlags::empty(),
+        };
+
+        match kind {
+            PaintOpcode::DrawRect => {
+                builder.push_rect(&common, bounds, color_from_rgba8(operation.color_rgba8()));
+                stats.rectangles += 1;
+            },
+            PaintOpcode::DrawRoundedRect => {
+                let radius = f32::from_bits(operation.data[1]).max(0.0);
+                let rounded_clip = builder.define_clip_rounded_rect(
+                    current_spatial,
+                    ComplexClipRegion {
+                        rect: bounds,
+                        radii: BorderRadius::uniform(radius),
+                        mode: webrender_api::ClipMode::Clip,
+                    },
+                );
+                let local_chain = builder.define_clip_chain(
+                    clip_chain,
+                    std::iter::once(rounded_clip),
+                );
+                let rounded_common = CommonItemProperties {
+                    clip_chain_id: local_chain,
+                    ..common
+                };
+                builder.push_rect(
+                    &rounded_common,
+                    bounds,
+                    color_from_rgba8(operation.color_rgba8()),
+                );
+                let border_width = f32::from_bits(operation.data[2]).max(0.0);
+                if border_width > 0.0 {
+                    let border_color = color_from_rgba8(operation.data[1].to_le_bytes());
+                    let side = BorderSide {
+                        color: border_color,
+                        style: BorderStyle::Solid,
+                    };
+                    let details = BorderDetails::Normal(NormalBorder {
+                        left: side,
+                        right: side,
+                        top: side,
+                        bottom: side,
+                        radius: BorderRadius::uniform(radius),
+                        do_aa: true,
+                    });
+                    builder.push_border(
+                        &rounded_common,
+                        bounds,
+                        LayoutSideOffsets::new_all_same(border_width),
+                        details,
+                    );
+                    stats.borders += 1;
+                }
+                stats.rectangles += 1;
+                stats.clips += 1;
+            },
+            PaintOpcode::DrawLinearGradient => {
+                let gradient = stream
+                    .resources
+                    .gradients
+                    .get(operation.resource_idx as usize)
+                    .ok_or(UiAiWebRenderError::ResourceOutOfBounds(operation.resource_idx))?;
+                let gradient = web_render_gradient(gradient, bounds)?;
+                let gradient_id = builder.create_gradient(
+                    gradient.start,
+                    gradient.end,
+                    gradient.stops,
+                    ExtendMode::Clamp,
+                );
+                builder.push_gradient(
+                    &common,
+                    bounds,
+                    gradient_id,
+                    bounds.size,
+                    LayoutSize::zero(),
+                );
+                stats.gradients += 1;
+            },
+            PaintOpcode::DrawDropShadow => {
+                let space_and_clip = SpaceAndClipInfo {
+                    spatial_id: current_spatial,
+                    clip_chain_id: common.clip_chain_id,
+                };
+                let shadow = Shadow {
+                    offset: LayoutVector2D::new(
+                        f32::from_bits(operation.data[0]),
+                        f32::from_bits(operation.data[1]),
+                    ),
+                    color: color_from_rgba8(operation.color_rgba8()),
+                    blur_radius: f32::from_bits(operation.data[2]).max(0.0),
+                };
+                builder.push_shadow(&space_and_clip, shadow, false);
+                builder.push_rect(
+                    &common,
+                    bounds,
+                    color_from_rgba8(operation.data[3].to_le_bytes()),
+                );
+                builder.pop_all_shadows();
+                stats.rectangles += 1;
+            },
+            PaintOpcode::DrawTextRun => {
+                let run = stream
+                    .resources
+                    .text_runs
+                    .get(operation.resource_idx as usize)
+                    .ok_or(UiAiWebRenderError::ResourceOutOfBounds(operation.resource_idx))?;
+                let shaped = shaped_text
+                    .get(&operation.resource_idx)
+                    .ok_or(UiAiWebRenderError::MissingShapedText(operation.resource_idx))?;
+                let _ = run;
+                builder.push_text(
+                    &common,
+                    bounds,
+                    &shaped.glyphs,
+                    shaped.font_instance_key,
+                    color_from_rgba8(
+                        stream.resources.text_runs[operation.resource_idx as usize].color,
+                    ),
+                    Some(shaped.glyph_options),
+                );
+                stats.text_runs += 1;
+            },
+            PaintOpcode::DrawPath => {
+                let path = stream
+                    .resources
+                    .paths
+                    .get(operation.resource_idx as usize)
+                    .ok_or(UiAiWebRenderError::ResourceOutOfBounds(operation.resource_idx))?;
+                let image = image_keys
+                    .rasterize_path(path, bounds)
+                    .ok_or(UiAiWebRenderError::PathRasterizationFailed(operation.resource_idx))?;
+                builder.push_image(
+                    &common,
+                    bounds,
+                    ImageRendering::Auto,
+                    AlphaType::PremultipliedAlpha,
+                    image,
+                    ColorF::WHITE,
+                );
+                stats.paths += 1;
+            },
+            PaintOpcode::DrawImage => {
+                let image = stream
+                    .resources
+                    .images
+                    .get(operation.resource_idx as usize)
+                    .ok_or(UiAiWebRenderError::ResourceOutOfBounds(operation.resource_idx))?;
+                let key = image_keys
+                    .resolve_image(&image.resource_id)
+                    .ok_or_else(|| UiAiWebRenderError::MissingImage(image.resource_id.clone()))?;
+                builder.push_image(
+                    &common,
+                    bounds,
+                    ImageRendering::Auto,
+                    AlphaType::PremultipliedAlpha,
+                    key,
+                    ColorF::WHITE,
+                );
+                stats.images += 1;
+            },
+            PaintOpcode::PushLayer => {
+                let opacity = f32::from_bits(operation.data[0]).clamp(0.0, 1.0);
+                let filters = if operation.flags & ANIMATED_LAYER != 0 {
+                    let key = dynamic_keys.opacity_key(operation.node_idx);
+                    vec![FilterOp::Opacity(PropertyBinding::Binding(key), opacity)]
+                } else {
+                    vec![FilterOp::Opacity(PropertyBinding::Value(opacity), opacity)]
+                };
+                builder.push_stacking_context(
+                    LayoutPoint::new(operation.bounds[0], operation.bounds[1]),
+                    current_spatial,
+                    PrimitiveFlags::empty(),
+                    None,
+                    TransformStyle::Flat,
+                    MixBlendMode::Normal,
+                    &filters,
+                    &[],
+                    &[],
+                    RasterSpace::Screen,
+                    StackingContextFlags::empty(),
+                );
+                layer_stack.push(operation.node_idx);
+                stats.layers += 1;
+            },
+            PaintOpcode::PopLayer => {
+                if layer_stack.pop().is_none() {
+                    return Err(UiAiWebRenderError::StackMismatch);
+                }
+                builder.pop_stacking_context();
+            },
+            PaintOpcode::PushTransform => {
+                let transform = if operation.flags & ANIMATED_LAYER != 0 {
+                    let key = dynamic_keys.transform_key(operation.node_idx);
+                    PropertyBinding::Binding(key)
+                } else {
+                    PropertyBinding::Value(LayoutTransform::translation(
+                        operation.bounds[0],
+                        operation.bounds[1],
+                        0.0,
+                    ))
+                };
+                let next_spatial = builder.push_reference_frame(
+                    LayoutPoint::zero(),
+                    current_spatial,
+                    TransformStyle::Flat,
+                    transform,
+                    ReferenceFrameKind::Transform {
+                        is_2d_scale_translation: true,
+                        should_snap: false,
+                        paired_with_perspective: false,
+                    },
+                    SpatialTreeItemKey::new(u64::from(operation.node_idx), 0x5549_4149),
+                );
+                spatial_stack.push(current_spatial);
+                current_spatial = next_spatial;
+                stats.transforms += 1;
+            },
+            PaintOpcode::PopTransform => {
+                current_spatial = spatial_stack
+                    .pop()
+                    .ok_or(UiAiWebRenderError::StackMismatch)?;
+                builder.pop_reference_frame();
+            },
+            PaintOpcode::PushClip => {
+                clip_stack.push(clip_chain);
+                let clip = if operation.data[0] == 0 {
+                    builder.define_clip_rect(current_spatial, bounds)
+                } else {
+                    builder.define_clip_rounded_rect(
+                        current_spatial,
+                        ComplexClipRegion {
+                            rect: bounds,
+                            radii: BorderRadius::uniform(f32::from_bits(operation.data[0])),
+                            mode: webrender_api::ClipMode::Clip,
+                        },
+                    )
+                };
+                clip_chain = Some(builder.define_clip_chain(
+                    clip_chain,
+                    std::iter::once(clip),
+                ));
+                stats.clips += 1;
+            },
+            PaintOpcode::PopClip => {
+                clip_chain = clip_stack
+                    .pop()
+                    .ok_or(UiAiWebRenderError::StackMismatch)?;
+            },
+            PaintOpcode::BackdropBlur => {
+                let blur = f32::from_bits(operation.data[0]).max(0.0);
+                builder.push_backdrop_filter(
+                    &common,
+                    &[FilterOp::Blur(blur, blur)],
+                    &[],
+                    &[],
+                );
+            },
+        }
+    }
+
+    Ok(stats)
+}
+
+fn op_rect(operation: &PaintOp) -> LayoutRect {
+    LayoutRect::new(
+        LayoutPoint::new(operation.bounds[0], operation.bounds[1]),
+        LayoutSize::new(operation.bounds[2].max(0.0), operation.bounds[3].max(0.0)),
+    )
+}
+
+fn color_from_rgba8(rgba: [u8; 4]) -> ColorF {
+    ColorF::new(
+        f32::from(rgba[0]) / 255.0,
+        f32::from(rgba[1]) / 255.0,
+        f32::from(rgba[2]) / 255.0,
+        f32::from(rgba[3]) / 255.0,
+    )
+}
+
+struct WebRenderGradient {
+    start: LayoutPoint,
+    end: LayoutPoint,
+    stops: Vec<GradientStop>,
+}
+
+fn web_render_gradient(
+    gradient: &LinearGradientResource,
+    bounds: LayoutRect,
+) -> Result<WebRenderGradient, UiAiWebRenderError> {
+    if gradient.stops.len() < 2 {
+        return Err(UiAiWebRenderError::InvalidStream(
+            "linear gradients require at least two stops".to_owned(),
+        ));
+    }
+    let stops = gradient
+        .stops
+        .iter()
+        .map(|stop| GradientStop {
+            offset: stop.offset.clamp(0.0, 1.0),
+            color: color_from_rgba8(stop.color),
+        })
+        .collect();
+    Ok(WebRenderGradient {
+        start: LayoutPoint::new(
+            bounds.origin.x + gradient.start[0],
+            bounds.origin.y + gradient.start[1],
+        ),
+        end: LayoutPoint::new(
+            bounds.origin.x + gradient.end[0],
+            bounds.origin.y + gradient.end[1],
+        ),
+        stops,
+    })
+}
+
+/// Append only GPU dynamic values to a transaction. No layout or display-list
+/// method is called here; the existing display list already references these
+/// PropertyBindingKeys from the initial SgbinFastPath frame.
+pub fn append_dynamic_properties(
+    transaction: &mut Transaction,
+    keys: &UiAiDynamicPropertyKeys,
+    values: &UiAiDynamicValues,
+) -> usize {
+    let properties = keys.dynamic_properties(values);
+    let count = properties.transforms.len() + properties.floats.len() + properties.colors.len();
+    transaction.reset_dynamic_properties();
+    transaction.append_dynamic_properties(properties);
+    count
+}
+
+/// Send a compositor-only frame update without rebuilding the display list.
+pub fn send_compositor_only_update(
+    api: &webrender_api::RenderApi,
+    document_id: webrender_api::DocumentId,
+    keys: &UiAiDynamicPropertyKeys,
+    values: &UiAiDynamicValues,
+) -> UiAiRenderCounters {
+    let mut transaction = Transaction::new();
+    let count = append_dynamic_properties(&mut transaction, keys, values);
+    transaction.generate_frame(0, webrender_api::RenderReasons::empty());
+    api.send_transaction(document_id, transaction);
+    UiAiRenderCounters {
+        layout_invocations: 0,
+        display_list_rebuilds: 0,
+        dynamic_property_updates: u64::from(count > 0),
+    }
+}
+
+/// Shape resources through the existing Servo FontContext. This is split from
+/// translate_paint_stream so the normal style pipeline can hand in actual
+/// resolved FontRefs and style-derived shaping options.
+pub fn shape_stream_text(
+    font_context: &FontContext,
+    stream: &PaintStream,
+    font_bindings: &HashMap<u32, TextFontBinding>,
+    painter_id: PainterId,
+) -> Result<HashMap<u32, WebRenderShapedText>, UiAiWebRenderError> {
+    let mut output = HashMap::new();
+    for (index, text_run) in stream.resources.text_runs.iter().enumerate() {
+        let binding = font_bindings
+            .get(&(index as u32))
+            .ok_or(UiAiWebRenderError::MissingFontBinding(index as u32))?;
+        output.insert(
+            index as u32,
+            font_context.shape_text_for_webrender(
+                &binding.font,
+                &text_run.text,
+                &binding.shaping,
+                painter_id,
+            ),
+        );
+    }
+    Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{UiAiDynamicPropertyKeys, UiAiDynamicValues};
+    use webrender_api::units::LayoutTransform;
+
+    #[test]
+    fn animation_property_keys_are_stable_per_node_and_distinct_by_type() {
+        let mut keys = UiAiDynamicPropertyKeys::default();
+        assert_eq!(keys.transform_key(7), keys.transform_key(7));
+        assert_eq!(keys.opacity_key(7), keys.opacity_key(7));
+        assert_ne!(keys.transform_key(7).id, keys.opacity_key(7).id);
+    }
+
+    #[test]
+    fn compositor_values_are_emitted_without_scene_rebuild_counters() {
+        let mut keys = UiAiDynamicPropertyKeys::default();
+        let transform_key = keys.transform_key(5);
+        let opacity_key = keys.opacity_key(5);
+        let mut values = UiAiDynamicValues::default();
+        values.transforms.push((5, LayoutTransform::identity()));
+        values.opacities.push((5, 0.75));
+        let properties = keys.dynamic_properties(&values);
+        assert_eq!(properties.transforms.len(), 1);
+        assert_eq!(properties.floats.len(), 1);
+        assert_eq!(transform_key.id, properties.transforms[0].key.id);
+        assert_eq!(opacity_key.id, properties.floats[0].key.id);
+    }
+}
