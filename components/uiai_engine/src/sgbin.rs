@@ -278,7 +278,7 @@ fn encode_value(
 
 /// A validated view of a SGBIN v1.1 buffer. Accessors are lifetime-bound to
 /// the original byte slice; only small index metadata is owned by the view.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct SceneGraphView<'a> {
     bytes: &'a [u8],
     signal_offset: usize,
