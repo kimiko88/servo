@@ -522,8 +522,8 @@ impl FontContext {
             icu_locale_core::subtags::Language::UNKNOWN,
         )?;
         let options = ShapingOptions {
-            letter_spacing: Au::zero(),
-            word_spacing: Au::zero(),
+            letter_spacing: Au::new(0),
+            word_spacing: Au::new(0),
             script: unicode_script::Script::from(first),
             language: Atom::from("und"),
             language_override: None,
