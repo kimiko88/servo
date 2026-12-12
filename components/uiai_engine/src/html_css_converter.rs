@@ -463,7 +463,6 @@ fn lower_node(
                 node.set("display", PropertyValue::String(value.clone()));
                 if value == "none" {
                     node.set("visible", PropertyValue::Bool(false));
-                    report.force_deopt("CSS_DISPLAY_NONE", "display:none requires subtree suppression in the compatibility layout pipeline.");
                 }
             },
             "flex-direction" | "position" => {},
