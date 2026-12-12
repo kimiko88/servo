@@ -450,6 +450,10 @@ pub fn hit_test(layout: &HybridLayoutResult, x: f32, y: f32) -> Option<HitTestRe
         let mut clips_contain_point = true;
         let mut effective_z = layout.z_values.get(index).copied().unwrap_or(0);
         while let Some(parent_index) = parent {
+            if layout.visible.get(parent_index) == Some(&false) {
+                clips_contain_point = false;
+                break;
+            }
             effective_z = effective_z.max(layout.z_values.get(parent_index).copied().unwrap_or(0));
             if layout.clip_flags.get(parent_index) == Some(&true) {
                 let clip = absolute.get(parent_index).copied().unwrap_or_default();
