@@ -254,7 +254,7 @@ pub fn translate_paint_stream(
                 );
                 let border_width = f32::from_bits(operation.data[2]).max(0.0);
                 if border_width > 0.0 {
-                    let border_color = color_from_rgba8(operation.data[1].to_le_bytes());
+                    let border_color = color_from_rgba8(operation.data[3].to_le_bytes());
                     let side = BorderSide {
                         color: border_color,
                         style: BorderStyle::Solid,
