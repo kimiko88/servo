@@ -60,7 +60,7 @@ baked-in-resources = ["servo/baked-in-resources"]
 bundled_freetype = ["servo/bundled_freetype"]
 crown = ["servo/crown"]
 debugmozjs = ["servo/debugmozjs"]
-devtools = ["servo/devtools"]
+devtools = ["servo/devtools", "dep:devtools"]
 gamepad = ["servo/gamepad"]
 jitspew = ["servo/jitspew"]
 js_backtrace = ["servo/js_backtrace"]
@@ -143,6 +143,7 @@ surfman = { workspace = true, features = ["sm-angle-default"] }
 [target.'cfg(not(any(target_os = "android", target_env = "ohos")))'.dependencies]
 arboard = { workspace = true }
 dirs = { workspace = true }
+devtools = { workspace = true, optional = true }
 uiai_engine = { workspace = true }
 egui = { workspace = true }
 egui-winit = { workspace = true, features = ["accesskit", "clipboard", "wayland"] }
