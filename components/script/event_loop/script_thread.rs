@@ -3493,6 +3493,11 @@ impl ScriptThread {
         ));
     }
 
+    /// Abort a failed response that was collected by the explicit UIAI body path.
+    pub(crate) fn abort_ui_ai_load(&self, pipeline_id: PipelineId, webview_id: WebViewId) {
+        self.send_ui_ai_abort(webview_id, pipeline_id);
+    }
+
     fn send_ui_ai_abort(&self, webview_id: WebViewId, pipeline_id: PipelineId) {
         self.uiai_pending_loads
             .borrow_mut()
@@ -4521,7 +4526,7 @@ impl ScriptThread {
                 );
             }
 
-            context.process_response_eof(cx, eof, timing);
+            context.process_response_eof(self, cx, eof, timing);
         }
     }
 
