@@ -224,10 +224,18 @@ impl PaintStream {
         for operation in &self.ops {
             let kind = operation.kind()?;
             let in_range = match kind {
-                PaintOpcode::DrawLinearGradient => (operation.resource_idx as usize) < self.resources.gradients.len(),
-                PaintOpcode::DrawTextRun => (operation.resource_idx as usize) < self.resources.text_runs.len(),
-                PaintOpcode::DrawPath => (operation.resource_idx as usize) < self.resources.paths.len(),
-                PaintOpcode::DrawImage => (operation.resource_idx as usize) < self.resources.images.len(),
+                PaintOpcode::DrawLinearGradient => {
+                    (operation.resource_idx as usize) < self.resources.gradients.len()
+                },
+                PaintOpcode::DrawTextRun => {
+                    (operation.resource_idx as usize) < self.resources.text_runs.len()
+                },
+                PaintOpcode::DrawPath => {
+                    (operation.resource_idx as usize) < self.resources.paths.len()
+                },
+                PaintOpcode::DrawImage => {
+                    (operation.resource_idx as usize) < self.resources.images.len()
+                },
                 _ => true,
             };
             if !in_range {
