@@ -390,6 +390,39 @@ impl<'a> HybridScene<'a> {
         Ok(document)
     }
 
+    /// Read one effective property by dense immutable-base node index.
+    ///
+    /// The base record is O(1); the overlay patch is an expected O(1) hash lookup.
+    /// This is used by the compositor bridge to sample only nodes which have
+    /// registered dynamic properties, without flattening or relaying out the scene.
+    pub fn base_node_property(
+        &self,
+        node_index: usize,
+        key: &str,
+    ) -> Result<Option<PropertyValue>, LayoutError> {
+        let record = self.base.node(node_index)?;
+        if let Some(patch) = self.patches.get(&record.stable_node_id) {
+            if let Some(property) = patch.properties.get(key) {
+                return Ok(Some(property.value.clone()));
+            }
+            if patch.hidden {
+                return Ok(None);
+            }
+            if let Some(replacement_id) = patch.replacement {
+                let overlay = self
+                    .overlays
+                    .get(replacement_id)
+                    .ok_or(LayoutError::StaleOverlayId(replacement_id))?;
+                return Ok(overlay
+                    .properties
+                    .iter()
+                    .find(|property| property.key == key)
+                    .map(|property| property.value.clone()));
+            }
+        }
+        Ok(self.base.property(node_index, key)?.map(property_value_from_sgbin))
+    }
+
     fn require_base_node(&self, stable_id: u32) -> Result<(), LayoutError> {
         for index in 0..self.base.node_count() {
             if self.base.node(index)?.stable_node_id == stable_id {
@@ -885,6 +918,24 @@ fn flatten_effective_scene(scene: &HybridScene<'_>) -> Result<Vec<FlatNode>, Lay
         return Err(LayoutError::InvalidTree);
     }
     Ok(flat)
+}
+
+fn property_value_from_sgbin(value: crate::SgbinValueRef<'_>) -> PropertyValue {
+    match value {
+        crate::SgbinValueRef::Bool(value) => PropertyValue::Bool(value),
+        crate::SgbinValueRef::I64(value) => PropertyValue::I64(value),
+        crate::SgbinValueRef::F32(value) => PropertyValue::F32(value),
+        crate::SgbinValueRef::String(value) => PropertyValue::String(value.to_owned()),
+        crate::SgbinValueRef::NodeRef(value) => PropertyValue::NodeRef(value),
+        crate::SgbinValueRef::Null => PropertyValue::Null,
+        crate::SgbinValueRef::ColorRGBA8(value) => PropertyValue::ColorRGBA8(value),
+        crate::SgbinValueRef::LengthU(value) => PropertyValue::LengthU(value),
+        crate::SgbinValueRef::PercentF32(value) => PropertyValue::PercentF32(value),
+        crate::SgbinValueRef::DurationMs(value) => PropertyValue::DurationMs(value),
+        crate::SgbinValueRef::AngleRadF32(value) => PropertyValue::AngleRadF32(value),
+        crate::SgbinValueRef::GridTrackFrF32(value) => PropertyValue::GridTrackFrF32(value),
+        crate::SgbinValueRef::SignalRef(value) => PropertyValue::SignalRef(value),
+    }
 }
 
 fn set_snapshot_property(properties: &mut Vec<Property>, property: Property) {
