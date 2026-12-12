@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::fmt::{Debug, Error, Formatter};
 
 use crossbeam_channel::Sender;
-use embedder_traits::{AnimationState, EventLoopWaker};
+use embedder_traits::{AnimationState, EventLoopWaker, ViewportDetails};
 use euclid::{Rect, Scale, Size2D};
 use log::warn;
 use malloc_size_of_derive::MallocSizeOf;
@@ -45,9 +45,8 @@ pub use webrender_api::ExternalImageSource;
 use webrender_api::units::{DevicePixel, LayoutVector2D, TexelRect};
 use webrender_api::{
     BuiltDisplayList, ColorF, BuiltDisplayListDescriptor, ExternalImage, ExternalImageData,
-    ExternalImageHandler, ExternalImageId, ExternalScrollId, FontInstanceKey, FontInstanceOptions,
-    FontKey, ImageData, ImageDescriptor, ImageKey, NativeFontHandle,
-    PipelineId as WebRenderPipelineId,
+    ExternalImageHandler, ExternalImageId, ExternalScrollId, FontInstanceOptions, FontKey,
+    ImageData, ImageDescriptor, NativeFontHandle, PipelineId as WebRenderPipelineId,
 };
 
 use crate::viewport_description::ViewportDescription;
