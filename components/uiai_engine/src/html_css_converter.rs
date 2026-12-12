@@ -296,6 +296,9 @@ pub fn convert_html_fragment(
     if !context.traits.is_empty() {
         document.nodes[0].set_property(Property::new("trait", PropertyValue::String(context.traits.join(" "))));
     }
+    if let Some(parent_tag) = &context.parent_tag {
+        document.nodes[0].set_property(Property::new("parent-tag", PropertyValue::String(parent_tag.clone())));
+    }
 
     let mut next_id = 2_u32;
     let mut state_bindings = Vec::new();
@@ -360,7 +363,7 @@ fn lower_node(
         node.set("text", PropertyValue::String(text.to_owned()));
         return Ok(Some(node));
     }
-    if matches!(element.tag.as_str(), "head" | "style" | "script" | "link" | "meta" | "title" | "base" | "noscript") {
+    if matches!(element.tag.as_str(), "head" | "style" | "script" | "link" | "meta" | "title" | "base" | "noscript" | "template") {
         return Ok(None);
     }
 
@@ -401,7 +404,14 @@ fn lower_node(
             continue;
         }
         match name.as_str() {
-            "display" | "flex-direction" | "position" => {},
+            "display" => {
+                node.set("display", PropertyValue::String(value.clone()));
+                if value == "none" {
+                    node.set("visible", PropertyValue::Bool(false));
+                    report.force_deopt("CSS_DISPLAY_NONE", "display:none requires subtree suppression in the compatibility layout pipeline.");
+                }
+            },
+            "flex-direction" | "position" => {},
             "z-index" => node.set("z", css_value(value)),
             "gap" | "row-gap" | "column-gap" | "width" | "height" | "min-width" | "min-height"
             | "max-width" | "max-height" | "padding" | "padding-top" | "padding-right"
@@ -464,7 +474,10 @@ fn lower_node(
             node.children.push(lowered);
         }
     }
-    let has_text = node.children.iter().any(|child| child.kind == NodeKind::Text);
+    let has_text = node.children.iter().any(|child| {
+        child.kind == NodeKind::Text
+            && matches!(child.properties.get("text"), Some(PropertyValue::String(value)) if !value.trim().is_empty())
+    });
     let has_elements = node.children.iter().any(|child| child.kind != NodeKind::Text);
     if has_text && has_elements {
         node.kind = NodeKind::Rich;
@@ -735,6 +748,8 @@ fn choose_declaration(
 }
 
 fn parse_stylesheet(css: &str, rules: &mut Vec<CssRule>, order: &mut u32, report: &mut ConversionReport) {
+    let cleaned_css = strip_css_comments(css);
+    let css = cleaned_css.as_str();
     let mut cursor = 0_usize;
     while cursor < css.len() {
         let Some(open_rel) = css[cursor..].find('{') else { break };
@@ -776,6 +791,51 @@ fn parse_stylesheet(css: &str, rules: &mut Vec<CssRule>, order: &mut u32, report
         }
         cursor = close + 1;
     }
+}
+
+fn strip_css_comments(css: &str) -> String {
+    let mut output = String::with_capacity(css.len());
+    let mut cursor = 0_usize;
+    let mut quote = None;
+    let bytes = css.as_bytes();
+    while cursor < bytes.len() {
+        if let Some(active_quote) = quote {
+            let ch = css[cursor..].chars().next().unwrap_or('\0');
+            output.push(ch);
+            cursor += ch.len_utf8();
+            if ch == active_quote {
+                quote = None;
+            } else if ch == '\\' && cursor < bytes.len() {
+                let escaped = css[cursor..].chars().next().unwrap_or('\0');
+                output.push(escaped);
+                cursor += escaped.len_utf8();
+            }
+            continue;
+        }
+        if bytes[cursor] == b'"' || bytes[cursor] == b'\'' {
+            quote = Some(bytes[cursor] as char);
+            output.push(bytes[cursor] as char);
+            cursor += 1;
+            continue;
+        }
+        if cursor + 1 < bytes.len() && bytes[cursor] == b'/' && bytes[cursor + 1] == b'*' {
+            cursor += 2;
+            while cursor + 1 < bytes.len() && !(bytes[cursor] == b'*' && bytes[cursor + 1] == b'/') {
+                if bytes[cursor] == b'\n' {
+                    output.push('\n');
+                } else {
+                    output.push(' ');
+                }
+                cursor += 1;
+            }
+            cursor = (cursor + 2).min(bytes.len());
+            continue;
+        }
+        let ch = css[cursor..].chars().next().unwrap_or('\0');
+        output.push(ch);
+        cursor += ch.len_utf8();
+    }
+    output
 }
 
 fn matching_brace(css: &str, open: usize) -> Option<usize> {
