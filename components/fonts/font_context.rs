@@ -53,9 +53,10 @@ use style::values::specified::font::VariantAlternates;
 use url::Url;
 use uuid::Uuid;
 use webrender_api::{
-    FontInstanceFlags, FontInstanceKey, FontInstanceOptions, FontInstancePlatformOptions, FontKey,
-    FontVariation,
+    FontInstanceFlags, FontInstanceKey, FontInstanceOptions, FontInstancePlatformOptions,
+    FontKey, FontVariation, GlyphInstance, GlyphOptions,
 };
+use webrender_api::units::LayoutPoint;
 
 use crate::font::{Font, FontFamilyDescriptor, FontGroup, FontRef, FontSearchScope};
 use crate::font_feature_values::{
@@ -78,6 +79,19 @@ pub(crate) struct FontParameters {
 }
 
 pub type FontGroupRef = Arc<FontGroup>;
+
+/// Shaped glyph data ready for a WebRender text display item.
+#[derive(Clone, Debug)]
+pub struct WebRenderShapedText {
+    /// Cached WebRender font instance for this font and painter.
+    pub font_instance_key: FontInstanceKey,
+    /// Glyph ids and positions relative to the run origin.
+    pub glyphs: Vec<GlyphInstance>,
+    /// Sum of horizontal glyph advances in CSS pixels.
+    pub advance: f32,
+    /// Options to pass to DisplayListBuilder::push_text.
+    pub glyph_options: GlyphOptions,
+}
 
 /// A cache of [`SkrifaFont`] so that all fonts that share an identifier can share table data. This
 /// explicitly caches [`None`] when font creation fails to avoid trying to create a font over and
@@ -476,6 +490,46 @@ impl FontContext {
             synthesized_small_caps,
             &self.skrifa_font_cache,
         )?)))
+    }
+
+    /// Shape a text run using Servo's cached Font shaper and return the
+    /// WebRender font instance plus positioned glyph instances.
+    ///
+    /// The caller supplies the fully-resolved FontRef and ShapingOptions from
+    /// Servo's style/layout cascade. This method owns WebRender resource key
+    /// creation inside the fonts crate, where the private font cache is managed.
+    pub fn shape_text_for_webrender(
+        &self,
+        font: &FontRef,
+        text: &str,
+        options: &crate::ShapingOptions,
+        painter_id: PainterId,
+    ) -> WebRenderShapedText {
+        let shaped = font.shape_text(text, options);
+        let mut pen_x = 0.0_f32;
+        let mut glyphs = Vec::with_capacity(shaped.glyphs().size_hint().0);
+        for glyph in shaped.glyphs() {
+            let offset = glyph.offset().unwrap_or_default();
+            glyphs.push(GlyphInstance {
+                index: glyph.id(),
+                point: LayoutPoint::new(
+                    pen_x + offset.x.to_f32_px(),
+                    offset.y.to_f32_px(),
+                ),
+            });
+            pen_x += glyph.advance().to_f32_px();
+        }
+        let font_instance_key = self.create_font_instance_key(
+            font,
+            painter_id,
+            FontInstanceFlags::empty(),
+        );
+        WebRenderShapedText {
+            font_instance_key,
+            glyphs,
+            advance: pen_x,
+            glyph_options: GlyphOptions::default(),
+        }
     }
 
     pub(crate) fn create_font_instance_key(
