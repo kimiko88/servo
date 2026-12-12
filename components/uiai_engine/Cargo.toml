@@ -14,6 +14,7 @@ path = "src/lib.rs"
 
 [dependencies]
 memmap2 = { workspace = true }
+sha2 = { workspace = true }
 
 [lints]
 workspace = true
