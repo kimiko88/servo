@@ -86,6 +86,7 @@
             this.name = lookupKey && lookupKey.kind === "name" ? lookupKey.value : "";
             this._text = String(info.textContent || "");
             this._value = String(info.value || "");
+            this._childCount = Number(info.childCount || 0);
             this._style = Object.create(null);
             this._listeners = new Map();
             this._classes = new Set(String(info.className || "").split(/\s+/).filter(Boolean));
@@ -108,7 +109,9 @@
             if (!name || /\s/.test(name)) return;
             if (enabled) this._classes.add(name);
             else this._classes.delete(name);
-            uiai._queueClassState(this._nodeIndex, name, enabled);
+            if (!uiai._queueClassState(this._nodeIndex, name, enabled)) {
+                deopt(REASON.MUTATION_OBSERVER, "Class state was not precompiled: " + name);
+            }
         }
 
         get className() {
@@ -130,6 +133,13 @@
         }
 
         set textContent(value) {
+            // Setting textContent on an element with descendants replaces its
+            // entire child list. That mutation cannot be faithfully represented
+            // as a leaf text patch, so force the native DOM pipeline.
+            if (this._childCount !== 0) {
+                deopt(REASON.MUTATION_OBSERVER, "textContent replacement would remove legacy child nodes");
+                return;
+            }
             this._text = String(value);
             uiai._setText(this._nodeIndex, this._text);
         }
@@ -202,6 +212,10 @@
 
         click() {
             return this.dispatchEvent({ type: "click", target: this, defaultPrevented: false });
+        }
+
+        submit() {
+            return this.dispatchEvent({ type: "submit", target: this, defaultPrevented: false });
         }
 
         attachShadow() {
