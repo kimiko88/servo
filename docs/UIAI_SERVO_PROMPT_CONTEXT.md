@@ -2,7 +2,7 @@
 
 Prima di progettare, implementare, testare o modificare qualsiasi componente relativo a UIAI, leggi integralmente:
 
-\`docs/SPEC_UIAI_SERVO.md\`
+`docs/SPEC_UIAI_SERVO.md`
 
 La specifica è il riferimento architetturale vincolante per:
 
@@ -25,7 +25,7 @@ La specifica è il riferimento architetturale vincolante per:
 4. Non dichiarare O(N) fuori dal sottoinsieme e dalle precondizioni dimostrate nella specifica.
 5. Tratta SGBIN e ogni input esterno come non attendibili: valida offset, dimensioni, allineamento, UTF-8, riferimenti, overflow, float, versioni, flag e limiti prima di accedere ai dati.
 6. Il core UIAI deve restare safe Rust. Ogni FFI/unsafe indispensabile va confinato e sottoposto ad audit.
-7. Produci codice completo, compilabile e produttivo: niente \`todo!()\`, \`unimplemented!()\`, placeholder o stub simulati. I mock sono ammessi soltanto nei test e devono essere riconoscibili come tali.
+7. Produci codice completo, compilabile e produttivo: niente `todo!()`, `unimplemented!()`, placeholder o stub simulati. I mock sono ammessi soltanto nei test e devono essere riconoscibili come tali.
 8. Aggiungi test reali per ogni modifica, inclusi casi invalidi, limiti, regressioni e integrazione quando pertinenti.
 9. Non dichiarare test/build/benchmark superati se non sono stati realmente eseguiti.
 10. Se la richiesta confligge con la specifica o con l'API reale di Servo, documenta il conflitto e proponi una soluzione coerente prima di introdurre modifiche incompatibili.
