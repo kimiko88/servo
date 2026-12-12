@@ -713,6 +713,9 @@ mod tests {
         toggle.set_property(Property::new("text", PropertyValue::String("Menu".into())));
         toggle.set_property(Property::new("width", PropertyValue::LengthU(72.0)));
         toggle.set_property(Property::new("height", PropertyValue::LengthU(36.0)));
+        toggle.set_property(Property::new("opacity", PropertyValue::F32(1.0)));
+        toggle.set_property(Property::new("transform", PropertyValue::String("translateX(0px)".into())));
+        toggle.set_property(Property::new("display", PropertyValue::String("block".into())));
 
         let mut drawer = SceneNode::new(3, NodeKind::Col);
         drawer.set_property(Property::new("tag", PropertyValue::String("aside".into())));
@@ -875,6 +878,9 @@ mod tests {
                 if (document.querySelector('[name="email"]') !== email) throw new Error("querySelector name lookup");
                 if (document.querySelector('[data-uiai-ref="menu-toggle"]') !== toggle) throw new Error("querySelector data-uiai-ref lookup");
                 if (toggle.textContent !== "Menu") throw new Error("legacy textContent read");
+                if (toggle.style.opacity !== "1" || toggle.style.transform !== "translateX(0px)" || toggle.style.display !== "block") {
+                    throw new Error("legacy initial style values");
+                }
                 const initialWidth = drawer.getBoundingClientRect().width;
                 toggle.addEventListener("click", () => drawer.classList.toggle("open"));
                 const before = uiai._stats().flushCalls;
