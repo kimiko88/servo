@@ -441,6 +441,11 @@ pub struct Preferences {
     pub thread_pool_webrender_workers_max: u64,
     /// The user-agent to use for Servo. This can also be set via [`UserAgentPlatform`] in
     /// order to set the value to the default value for the given platform.
+    /// Enable the experimental, explicitly selected UIAI document pipeline.
+    /// This does not change the default HTML/CSS pipeline.
+    pub uiai_engine_enabled: bool,
+    /// Maximum persistent UIAI cache size, in MiB.
+    pub uiai_cache_max_disk_mb: u64,
     pub user_agent: String,
     /// Whether or not the viewport meta tag is enabled.
     pub viewport_meta_enabled: bool,
@@ -643,6 +648,8 @@ impl Preferences {
             thread_pool_canvas_workers: 3,
             thread_pool_webrender_workers_max: 4,
             webgl_testing_context_creation_error: false,
+            uiai_engine_enabled: false,
+            uiai_cache_max_disk_mb: 64,
             user_agent: String::new(),
             viewport_meta_enabled: false,
             expose_servointernals_globally: false,
