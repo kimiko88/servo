@@ -277,6 +277,7 @@ fn encode_value(
     })
 }
 
+#[derive(Clone, Debug)]
 enum SceneBytes<'a> {
     Borrowed(&'a [u8]),
     Owned(Arc<[u8]>),
@@ -998,6 +999,16 @@ mod tests {
         assert_eq!(view.node_count(), 2);
         assert_eq!(view.children(0).expect("children"), vec![1]);
         assert_eq!(view.property_str(1, "text").expect("property"), Some("SGBIN ✓"));
+    }
+
+    #[test]
+    fn owned_view_keeps_an_independent_immutable_backing_store() {
+        let bytes = document().write_sgbin().expect("write");
+        let view = SceneGraphView::parse_owned(bytes.clone()).expect("owned parse");
+        assert_eq!(view.node_count(), 2);
+        assert_eq!(view.property_str(1, "text").expect("property"), Some("SGBIN ✓"));
+        let scene = crate::HybridScene::new(view);
+        assert_eq!(scene.base().node_count(), 2);
     }
 
     #[test]
