@@ -1087,7 +1087,8 @@ impl Painter {
         let mut builder = DisplayListBuilder::new(wr_pipeline_id);
         builder.begin();
         let root_spatial_id = SpatialId::root_scroll_node(wr_pipeline_id);
-        let mut dynamic_keys = UiAiDynamicPropertyKeys::default();
+        let mut dynamic_keys =
+            UiAiDynamicPropertyKeys::with_start(self.property_binding_key_counter.get());
 
         let shaped_text: HashMap<u32, WebRenderShapedText> = shaped_text
             .into_iter()
@@ -1142,6 +1143,7 @@ impl Painter {
         };
 
         let (built_pipeline_id, built_display_list) = builder.end();
+        self.property_binding_key_counter.set(dynamic_keys.next_key_id());
         debug_assert_eq!(built_pipeline_id, wr_pipeline_id);
 
         let display_list_info = PaintDisplayListInfo::new(
