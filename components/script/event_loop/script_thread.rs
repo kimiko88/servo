@@ -184,6 +184,7 @@ fn deopt_reason_from_uiai_code(code: u32) -> DeoptReason {
         0x4204 => DeoptReason::UnsupportedComputedStyle,
         0x4205 => DeoptReason::InnerHtmlScript,
         0x4206 => DeoptReason::UnsupportedSelector,
+        0x4207 => DeoptReason::TextContentReplacement,
         // Ring overflow, invalid opcodes/targets, unavailable native flush,
         // invalid UTF-8 transfer and failed hybrid layout all leave the proven
         // fast subset; the receiver chooses the semantics-preserving UIAI mode.
