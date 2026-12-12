@@ -559,6 +559,18 @@ impl Window {
         }
     }
 
+    /// Return the deoptimization reason reported by the UIAI bridge, if any.
+    ///
+    /// The page/navigation coordinator must use this signal to leave the
+    /// experimental path and continue with Servo's native DOM/CSS pipeline;
+    /// the bridge itself never pretends that a partial UIAI scene is a native DOM.
+    pub(crate) fn uiai_deopt_reason_code(&self) -> Option<u32> {
+        self.uiai_host
+            .borrow()
+            .as_ref()
+            .and_then(|host| host.deopt_reason_code())
+    }
+
     pub(crate) fn script_thread(&self) -> Rc<ScriptThread> {
         Weak::upgrade(&self.weak_script_thread)
             .expect("Weak reference should always be upgradable when a ScriptThread is running")
