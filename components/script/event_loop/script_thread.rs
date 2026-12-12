@@ -338,6 +338,10 @@ pub struct ScriptThread {
     #[no_trace]
     uiai_pending_loads: DomRefCell<Vec<InProgressLoad>>,
 
+    /// Response bytes for each explicitly UIAI-routed navigation.
+    #[no_trace]
+    uiai_response_bodies: RefCell<FxHashMap<PipelineId, Vec<u8>>>,
+
     /// A vector containing parser contexts which have not yet been fully processed
     incomplete_parser_contexts: IncompleteParserContexts,
 
@@ -1035,6 +1039,7 @@ impl ScriptThread {
                     window_proxies: Default::default(),
                     incomplete_loads: DomRefCell::new(vec![]),
                     uiai_pending_loads: DomRefCell::new(vec![]),
+                    uiai_response_bodies: Default::default(),
                     incomplete_parser_contexts: IncompleteParserContexts(RefCell::new(vec![])),
                     senders,
                     receivers,
@@ -3506,6 +3511,7 @@ impl ScriptThread {
         self.uiai_pending_loads
             .borrow_mut()
             .retain(|load| load.pipeline_id != pipeline_id);
+        self.uiai_response_bodies.borrow_mut().remove(&pipeline_id);
         let _ = self.senders.pipeline_to_constellation_sender.send((
             webview_id,
             pipeline_id,
@@ -4479,6 +4485,33 @@ impl ScriptThread {
     }
 
     fn handle_fetch_chunk(&self, cx: &mut JSContext, pipeline_id: PipelineId, chunk: Bytes) {
+        if self.is_ui_ai_pending_load(pipeline_id) {
+            const MAX_UIAI_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+            let overflowed = {
+                let mut bodies = self.uiai_response_bodies.borrow_mut();
+                let body = bodies.entry(pipeline_id).or_default();
+                if body.len().saturating_add(chunk.len()) > MAX_UIAI_RESPONSE_BYTES {
+                    true
+                } else {
+                    body.extend_from_slice(chunk.as_ref());
+                    false
+                }
+            };
+            if overflowed {
+                let webview_id = self
+                    .uiai_pending_loads
+                    .borrow()
+                    .iter()
+                    .find(|load| load.pipeline_id == pipeline_id)
+                    .map(InProgressLoad::webview_id);
+                if let Some(webview_id) = webview_id {
+                    warn!("UIAI response exceeded the 64 MiB limit for {pipeline_id}");
+                    self.send_ui_ai_abort(webview_id, pipeline_id);
+                }
+            }
+            return;
+        }
+
         let mut incomplete_parser_contexts = self.incomplete_parser_contexts.0.borrow_mut();
         let parser = incomplete_parser_contexts
             .iter_mut()
@@ -4496,6 +4529,33 @@ impl ScriptThread {
         eof: Result<(), NetworkError>,
         timing: ResourceFetchTiming,
     ) {
+        if self.is_ui_ai_pending_load(id) {
+            let webview_id = self
+                .uiai_pending_loads
+                .borrow()
+                .iter()
+                .find(|load| load.pipeline_id == id)
+                .map(InProgressLoad::webview_id);
+            match (eof, webview_id) {
+                (Ok(()), Some(_)) => {
+                    let bytes = self
+                        .uiai_response_bodies
+                        .borrow_mut()
+                        .remove(&id)
+                        .unwrap_or_default();
+                    self.finish_ui_ai_load(id, bytes);
+                },
+                (Err(error), Some(webview_id)) => {
+                    warn!("UIAI response failed for {id}: {error:?}");
+                    self.abort_ui_ai_load(id, webview_id);
+                },
+                (_, None) => {
+                    self.uiai_response_bodies.borrow_mut().remove(&id);
+                },
+            }
+            return;
+        }
+
         let idx = self
             .incomplete_parser_contexts
             .0
