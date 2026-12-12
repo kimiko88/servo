@@ -246,6 +246,37 @@ impl FlatTextIndex {
         Ok(property_patches)
     }
 
+    /// Apply translations to both the local text index and the scene's safe
+    /// overlay property table. This changes only the existing "text" property.
+    pub fn apply_translations_to_scene(
+        &mut self,
+        scene: &mut HybridScene<'_>,
+        patches: &[TranslationPatch],
+    ) -> Result<Vec<TextPropertyPatch>, ProjectionError> {
+        let mut candidate = self.clone();
+        let property_patches = candidate.apply_translations(patches)?;
+
+        // Validate every target before mutating any scene property.
+        for patch in &property_patches {
+            let exists = (0..scene.base().node_count()).any(|index| {
+                scene.base().node(index).is_ok_and(|node| node.stable_node_id == patch.stable_node_id)
+            });
+            if !exists {
+                return Err(ProjectionError::ScenePatchFailed(patch.stable_node_id));
+            }
+        }
+
+        for patch in &property_patches {
+            scene.set_property(
+                patch.stable_node_id,
+                Property::new("text", PropertyValue::String(patch.value.clone())),
+            ).map_err(|_| ProjectionError::ScenePatchFailed(patch.stable_node_id))?;
+        }
+
+        *self = candidate;
+        Ok(property_patches)
+    }
+
     fn nearest_span(&self, point: (f32, f32)) -> Option<usize> {
         if !point.0.is_finite() || !point.1.is_finite() {
             return None;
