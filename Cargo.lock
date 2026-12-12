@@ -8475,6 +8475,7 @@ dependencies = [
  "servo-webxr-api",
  "stylo",
  "tracing",
+ "uiai_engine",
 ]
 
 [[package]]
@@ -9295,6 +9296,7 @@ dependencies = [
  "servo-config",
  "servo-constellation-traits",
  "servo-embedder-traits",
+ "servo-fonts",
  "servo-geometry",
  "servo-malloc-size-of",
  "servo-media-thread",
@@ -9310,6 +9312,7 @@ dependencies = [
  "stylo_traits",
  "surfman",
  "tracing",
+ "uiai_engine",
  "webrender",
  "webrender_api",
  "wr_malloc_size_of",
@@ -9346,6 +9349,7 @@ dependencies = [
  "stylo_traits",
  "surfman",
  "tracing",
+ "uiai_engine",
  "webrender_api",
 ]
 
@@ -9437,6 +9441,7 @@ dependencies = [
  "log",
  "malloc_size_of_derive",
  "markup5ever",
+ "memmap2",
  "mime",
  "mime_guess",
  "mozangle",
@@ -9505,6 +9510,7 @@ dependencies = [
  "tendril",
  "time",
  "tracing",
+ "uiai_engine",
  "unicode-bidi",
  "unicode-script",
  "url",
@@ -11324,6 +11330,15 @@ dependencies = [
  "memoffset",
  "tempfile",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "uiai_engine"
+version = "0.9.0"
+dependencies = [
+ "memmap2",
+ "serde",
+ "sha2 0.11.3",
 ]
 
 [[package]]
