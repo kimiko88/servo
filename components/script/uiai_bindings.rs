@@ -803,6 +803,32 @@ mod tests {
     }
 
     #[test]
+    fn hydrated_snapshot_host_keeps_the_read_only_mmap_backing() {
+        let document = bridge_document();
+        let bytes = document.write_sgbin().expect("serialize snapshot");
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "servo-ui-ai-mmap-host-{}-{unique}.sgbn",
+            std::process::id()
+        ));
+        std::fs::write(&path, bytes).expect("write snapshot");
+        let host = UiAiScriptHost::new_from_mmap(
+            &path,
+            Constraints::new(640.0, 480.0),
+            64,
+            64,
+        )
+        .expect("open validated mmap snapshot");
+        assert_eq!(host.shared().layout_boxes.len(), document.nodes.len());
+        assert_eq!(host.shared().signal_values[0], 1.0);
+        drop(host);
+        std::fs::remove_file(path).expect("remove snapshot");
+    }
+
+    #[test]
     fn mozjs_external_arraybuffers_execute_runtime_shim_and_native_flush() {
         // Keep the host declared before Runtime so the SpiderMonkey realm and its
         // JSNative function are destroyed before the host's Box is released.
