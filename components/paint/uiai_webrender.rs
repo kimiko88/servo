@@ -22,8 +22,9 @@ use webrender_api::{
     ImageRendering, LayoutSideOffsets, MixBlendMode, NormalBorder, PrimitiveFlags,
     PropertyBinding, PropertyBindingKey, PropertyValue, RasterSpace, ReferenceFrameKind,
     Shadow, SpaceAndClipInfo, SpatialId, SpatialTreeItemKey, StackingContextFlags,
-    TransformStyle, Transaction,
+    TransformStyle,
 };
+use webrender::Transaction;
 
 /// Resolved font plus the style-derived shaping options for one text resource.
 #[derive(Clone)]
@@ -552,21 +553,12 @@ pub fn append_dynamic_properties(
     count
 }
 
-/// Send a compositor-only frame update without rebuilding the display list.
-pub fn send_compositor_only_update(
-    api: &webrender_api::RenderApi,
-    document_id: webrender_api::DocumentId,
-    keys: &UiAiDynamicPropertyKeys,
-    values: &UiAiDynamicValues,
-) -> UiAiRenderCounters {
-    let mut transaction = Transaction::new();
-    let count = append_dynamic_properties(&mut transaction, keys, values);
-    transaction.generate_frame(0, webrender_api::RenderReasons::empty());
-    api.send_transaction(document_id, transaction);
+/// Account for a compositor-only transaction without changing scene-build counters.
+pub fn compositor_only_counters(dynamic_properties: usize) -> UiAiRenderCounters {
     UiAiRenderCounters {
         layout_invocations: 0,
         display_list_rebuilds: 0,
-        dynamic_property_updates: u64::from(count > 0),
+        dynamic_property_updates: u64::from(dynamic_properties > 0),
     }
 }
 
