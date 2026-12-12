@@ -242,6 +242,21 @@ impl LegacyIdMap {
     pub fn id_count(&self) -> usize {
         self.by_id.len()
     }
+
+    /// Iterate pre-interned id handles and dense node indices.
+    pub fn id_entries(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        self.by_id.iter().map(|(handle, node)| (*handle, *node))
+    }
+
+    /// Iterate pre-interned data-uiai-ref handles and dense node indices.
+    pub fn data_ref_entries(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        self.by_data_ref.iter().map(|(handle, node)| (*handle, *node))
+    }
+
+    /// Iterate pre-interned name handles and all matching node indices.
+    pub fn name_entries(&self) -> impl Iterator<Item = (u32, &[u32])> + '_ {
+        self.by_name.iter().map(|(handle, nodes)| (*handle, nodes.as_slice()))
+    }
 }
 
 /// Fixed-capacity shared memory backing for the JavaScript TypedArray views.
