@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::{NodeKind, PropertyValue, ResolvedDocument};
+use crate::{NodeKind, Property, PropertyValue, ResolvedDocument, Signal};
 
 /// SGBIN v1.1 header size.
 pub const HEADER_BYTES: usize = 64;
@@ -544,6 +544,47 @@ impl<'a> SceneGraphView<'a> {
         .map_err(|_| SgbinError::InvalidUtf8)
     }
 
+    /// Decode all properties on a node in canonical key order.
+    /// The SGBIN key/value ranges have already been validated.
+    pub fn properties(&self, node_index: usize) -> Result<Vec<Property>, SgbinError> {
+        let node = self.node(node_index)?;
+        let start = node.prop_start as usize;
+        let end = start
+            .checked_add(node.prop_count as usize)
+            .ok_or(SgbinError::Overflow)?;
+        let mut properties = Vec::with_capacity(node.prop_count as usize);
+        for property_index in start..end {
+            let offset = self
+                .prop_offset
+                .checked_add(property_index.checked_mul(PROP_RECORD_BYTES).ok_or(SgbinError::Overflow)?)
+                .ok_or(SgbinError::Overflow)?;
+            let key = self.string_at(get_u32(self.bytes(), offset)?)?.to_owned();
+            let value = self.decode_property(property_index)?;
+            properties.push(Property::new(key, property_value(value)));
+        }
+        Ok(properties)
+    }
+
+    /// Return a validated signal record by dense index.
+    pub fn signal(&self, index: usize) -> Result<Signal, SgbinError> {
+        if index >= self.signal_count {
+            return Err(SgbinError::OutOfBounds("signal index"));
+        }
+        let offset = self
+            .signal_offset
+            .checked_add(index.checked_mul(SIGNAL_RECORD_BYTES).ok_or(SgbinError::Overflow)?)
+            .ok_or(SgbinError::Overflow)?;
+        Ok(Signal {
+            kind: get_u16(self.bytes(), offset)?,
+            ease_fn: get_u16(self.bytes(), offset + 2)?,
+            source_signal: get_u32(self.bytes(), offset + 4)?,
+            param_a: get_f32(self.bytes(), offset + 8)?,
+            param_b: get_f32(self.bytes(), offset + 12)?,
+            param_c: get_f32(self.bytes(), offset + 16)?,
+            current_value: get_f32(self.bytes(), offset + 20)?,
+        })
+    }
+
     /// Find a property by key and return its typed, borrowed value.
     pub fn property(
         &self,
@@ -826,6 +867,25 @@ impl<'a> SceneGraphView<'a> {
             }
         }
         Ok(())
+    }
+}
+
+
+fn property_value(value: SgbinValueRef<'_>) -> PropertyValue {
+    match value {
+        SgbinValueRef::Bool(value) => PropertyValue::Bool(value),
+        SgbinValueRef::I64(value) => PropertyValue::I64(value),
+        SgbinValueRef::F32(value) => PropertyValue::F32(value),
+        SgbinValueRef::String(value) => PropertyValue::String(value.to_owned()),
+        SgbinValueRef::NodeRef(value) => PropertyValue::NodeRef(value),
+        SgbinValueRef::Null => PropertyValue::Null,
+        SgbinValueRef::ColorRGBA8(value) => PropertyValue::ColorRGBA8(value),
+        SgbinValueRef::LengthU(value) => PropertyValue::LengthU(value),
+        SgbinValueRef::PercentF32(value) => PropertyValue::PercentF32(value),
+        SgbinValueRef::DurationMs(value) => PropertyValue::DurationMs(value),
+        SgbinValueRef::AngleRadF32(value) => PropertyValue::AngleRadF32(value),
+        SgbinValueRef::GridTrackFrF32(value) => PropertyValue::GridTrackFrF32(value),
+        SgbinValueRef::SignalRef(value) => PropertyValue::SignalRef(value),
     }
 }
 
