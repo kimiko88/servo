@@ -840,6 +840,10 @@ pub enum ScriptToConstellationMessage {
     ActivateDocument,
     /// Update the pipeline Url, which can change after redirections.
     SetFinalUrl(ServoUrl),
+    /// A UIAI pipeline requested deoptimization after a runtime compatibility trap.
+    /// The explicit pipeline id is checked against the sender tuple by Constellation.
+    UiAiRequestDeopt(PipelineId, crate::DeoptReason),
+
     /// A log entry, with the top-level browsing context id and thread name
     LogEntry(Option<ScriptEventLoopId>, Option<String>, LogEntry),
     /// Discard the document.
