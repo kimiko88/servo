@@ -582,7 +582,6 @@ mod tests {
     use js::jsapi::OnNewGlobalHookOption;
     use js::jsapi::JS_NewPlainObject;
     use js::jsval::UndefinedValue;
-    use js::rooted;
     use js::rust::wrappers2::JS_NewGlobalObject;
     use js::rust::{
         evaluate_script, CompileOptionsWrapper, JSEngine, RealmOptions, Runtime,
