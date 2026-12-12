@@ -58,28 +58,65 @@ pub struct UiAiDynamicPropertyKeys {
     transforms: HashMap<u32, PropertyBindingKey<LayoutTransform>>,
     floats: HashMap<u32, PropertyBindingKey<f32>>,
     colors: HashMap<u32, PropertyBindingKey<ColorF>>,
+    next_key_id: u64,
+}
+
+impl Default for UiAiDynamicPropertyKeys {
+    fn default() -> Self {
+        Self::with_start(0x5549_4149_0000_0000)
+    }
 }
 
 impl UiAiDynamicPropertyKeys {
+    /// Start allocating from Servo Painter's shared WebRender property-key counter.
+    pub fn with_start(next_key_id: u64) -> Self {
+        Self {
+            transforms: HashMap::new(),
+            floats: HashMap::new(),
+            colors: HashMap::new(),
+            next_key_id,
+        }
+    }
+
+    fn allocate_key_id(&mut self) -> u64 {
+        let id = self.next_key_id;
+        self.next_key_id = self.next_key_id.wrapping_add(1);
+        id
+    }
+
+    /// Next free property key id, for committing the range to Painter's allocator.
+    pub fn next_key_id(&self) -> u64 {
+        self.next_key_id
+    }
+
     /// Stable transform key for a dense node identity.
     pub fn transform_key(&mut self, node_idx: u32) -> PropertyBindingKey<LayoutTransform> {
-        *self.transforms.entry(node_idx).or_insert_with(|| {
-            PropertyBindingKey::new(0x5549_4149_0000_0000_u64 | (u64::from(node_idx) << 2) | 1)
-        })
+        if let Some(key) = self.transforms.get(&node_idx) {
+            return *key;
+        }
+        let key = PropertyBindingKey::new(self.allocate_key_id());
+        self.transforms.insert(node_idx, key);
+        key
     }
 
     /// Stable opacity key for a dense node identity.
     pub fn opacity_key(&mut self, node_idx: u32) -> PropertyBindingKey<f32> {
-        *self.floats.entry(node_idx).or_insert_with(|| {
-            PropertyBindingKey::new(0x5549_4149_0000_0000_u64 | (u64::from(node_idx) << 2) | 2)
-        })
+        if let Some(key) = self.floats.get(&node_idx) {
+            return *key;
+        }
+        let key = PropertyBindingKey::new(self.allocate_key_id());
+        self.floats.insert(node_idx, key);
+        key
     }
 
     /// Stable colour key for a dense node identity.
     pub fn color_key(&mut self, node_idx: u32) -> PropertyBindingKey<ColorF> {
-        *self.colors.entry(node_idx).or_insert_with(|| {
-            PropertyBindingKey::new(0x5549_4149_0000_0000_u64 | (u64::from(node_idx) << 2) | 3)
-        })
+        if let Some(key) = self.colors.get(&node_idx) {
+            return *key;
+        }
+        let key = PropertyBindingKey::new(self.allocate_key_id());
+        self.colors.insert(node_idx, key);
+        key
     }
 
     /// Create a WebRender DynamicProperties payload for only the keys changed
