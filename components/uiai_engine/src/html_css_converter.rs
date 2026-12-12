@@ -294,7 +294,7 @@ pub fn convert_html_fragment(
                 .attr("class")
                 .unwrap_or_default()
                 .split_ascii_whitespace()
-                .filter(|value| *value != class_name)
+                .filter(|value| *value != class_name.as_str())
                 .map(str::to_owned)
                 .collect();
             dom_off[index].attrs.insert("class".to_owned(), off_classes.join(" "));
@@ -883,7 +883,7 @@ fn stateful_classes_in_rules(rules: &[CssRule]) -> Vec<String> {
     classes
 }
 
-fn state_variant_target_property(property: &str) -> &'static str {
+fn state_variant_target_property<'a>(property: &'a str) -> &'a str {
     match property {
         "align-items" => "align",
         "justify-content" => "pack",
