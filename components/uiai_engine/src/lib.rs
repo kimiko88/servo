@@ -11,6 +11,7 @@ pub mod hybrid_scene;
 pub mod js_bridge;
 pub mod sgbin;
 pub mod shared_bridge;
+pub mod servo_host;
 
 pub use html_css_converter::{
     convert_html_document, convert_html_fragment, ConversionContext, ConversionError,
@@ -30,6 +31,13 @@ pub use shared_bridge::{
     build_legacy_handles, flag_index, HandleInterner, LegacyIdMap, MutationCmd, MutationOpcode,
     RingError, SharedBridge, SharedLayoutBox,
 };
+pub use servo_host::{
+    snapshot_hydrated_scene, DocumentRepresentation, HydratedSnapshotCache,
+    HydrationStability, PipelineSelectionInput, SitePolicy, SitePolicyCache, SitePolicyKey,
+    SnapshotError, SnapshotKey, UiAiMode, UiAiModeStateMachine, POST_HYDRATION_STABILITY,
+    SITE_POLICY_TTL,
+};
+
 
 use std::collections::HashSet;
 
