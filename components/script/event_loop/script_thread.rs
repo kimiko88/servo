@@ -74,7 +74,7 @@ use net_traits::{
 };
 use paint_api::{
     CrossProcessPaintApi, PinchZoomInfos, PipelineExitSource, UiAiDynamicValues,
-    UiAiImageKind, UiAiPaintStream, UiAiResolvedImageKey, UiAiShapedTextRun,
+    UiAiPaintStream, UiAiResolvedImageKey, UiAiShapedTextRun,
 };
 use percent_encoding::percent_decode;
 use profile_traits::mem::{ProcessReports, ReportsChan, perform_memory_report};
@@ -3359,34 +3359,12 @@ impl ScriptThread {
             .any(|load| load.pipeline_id == pipeline_id)
     }
 
-    /// Abort a failed or invalid explicit SGBIN navigation. It is never
-    /// reinterpreted as text/html or handed to Servo's HTML parser.
-    pub(crate) fn abort_ui_ai_load(&self, pipeline_id: PipelineId) {
-        self.uiai_pending_loads
-            .borrow_mut()
-            .retain(|load| load.pipeline_id != pipeline_id);
-        let webview_id = self
-            .uiai_pending_loads
-            .borrow()
-            .iter()
-            .find(|load| load.pipeline_id == pipeline_id)
-            .map(InProgressLoad::webview_id);
-        if let Some(webview_id) = webview_id {
-            let _ = self.senders.pipeline_to_constellation_sender.send((
-                webview_id,
-                pipeline_id,
-                ScriptToConstellationMessage::AbortLoadUrl,
-            ));
-        }
-    }
-
     /// Complete an explicit SGBIN navigation without creating a DOM Document,
     /// StyleSet or servo-layout instance. The immutable blob is validated,
     /// hybrid layout is computed, text is shaped by Servo FontContext, and the
     /// resulting flat paint stream is submitted directly to Paint/WebRender.
     pub(crate) fn finish_ui_ai_load(
         &self,
-        cx: &mut JSContext,
         pipeline_id: PipelineId,
         bytes: Vec<u8>,
     ) {
@@ -3504,7 +3482,6 @@ impl ScriptThread {
             pipeline_id,
             ScriptToConstellationMessage::ActivateDocument,
         ));
-        let _ = cx;
     }
 
     fn send_ui_ai_abort(&self, webview_id: WebViewId, pipeline_id: PipelineId) {
