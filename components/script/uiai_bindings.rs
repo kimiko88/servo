@@ -586,7 +586,7 @@ fn evaluate_runtime_resource(
         return false;
     };
     let options = CompileOptionsWrapper::new(cx, filename, 1);
-    evaluate_script(cx, global, source, rval.handle_mut()).is_ok()
+    evaluate_script(cx, global, source, rval.handle_mut(), options).is_ok()
 }
 
 unsafe extern "C" fn sync_flush_fast(
@@ -648,7 +648,7 @@ mod tests {
         ResolvedDocument, SceneNode, SharedLayoutBox, Signal,
     };
 
-    use super::{define_object_property, install, UiAiScriptHost};
+    use super::{define_object_property, install_with_runtime, UiAiScriptHost};
 
     #[test]
     fn shared_ffi_abi_matches_the_runtime_layout() {
@@ -774,7 +774,7 @@ mod tests {
         evaluate(cx, global.handle(), bootstrap);
 
         assert!(
-            install(cx, global.get(), &mut host),
+            install_with_runtime(cx, global.get(), &mut host),
             "install the five external TypedArray views and JSNative"
         );
 
@@ -795,8 +795,6 @@ mod tests {
         evaluate(cx, global.handle(), external_buffer_check);
         assert_eq!(host.shared().layout_boxes[0].x, 23.0, "JS-to-Rust external bytes are not shared");
 
-        evaluate(cx, global.handle(), include_str!("../../resources/uiai_runtime.js"));
-        evaluate(cx, global.handle(), include_str!("../../resources/legacy_dom_shim.js"));
 
         // AT-05: 1,000 writes coalesce into one native batch. Clean box reads do
         // not call JSNative because they read the external Float32Array directly.
