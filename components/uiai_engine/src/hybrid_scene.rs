@@ -805,7 +805,7 @@ pub fn compute_layout(
 }
 
 fn flatten_effective_scene(scene: &HybridScene<'_>) -> Result<Vec<FlatNode>, LayoutError> {
-    let mut flat = Vec::new();
+    let mut flat: Vec<FlatNode> = Vec::new();
     let mut stack = vec![Task::Base { index: 0, parent: None }];
     let mut stable_ids = HashSet::new();
     let mut overlay_ids = HashSet::new();
@@ -920,21 +920,21 @@ fn flatten_effective_scene(scene: &HybridScene<'_>) -> Result<Vec<FlatNode>, Lay
     Ok(flat)
 }
 
-fn property_value_from_sgbin(value: crate::SgbinValueRef<'_>) -> PropertyValue {
+fn property_value_from_sgbin(value: SgbinValueRef<'_>) -> PropertyValue {
     match value {
-        crate::SgbinValueRef::Bool(value) => PropertyValue::Bool(value),
-        crate::SgbinValueRef::I64(value) => PropertyValue::I64(value),
-        crate::SgbinValueRef::F32(value) => PropertyValue::F32(value),
-        crate::SgbinValueRef::String(value) => PropertyValue::String(value.to_owned()),
-        crate::SgbinValueRef::NodeRef(value) => PropertyValue::NodeRef(value),
-        crate::SgbinValueRef::Null => PropertyValue::Null,
-        crate::SgbinValueRef::ColorRGBA8(value) => PropertyValue::ColorRGBA8(value),
-        crate::SgbinValueRef::LengthU(value) => PropertyValue::LengthU(value),
-        crate::SgbinValueRef::PercentF32(value) => PropertyValue::PercentF32(value),
-        crate::SgbinValueRef::DurationMs(value) => PropertyValue::DurationMs(value),
-        crate::SgbinValueRef::AngleRadF32(value) => PropertyValue::AngleRadF32(value),
-        crate::SgbinValueRef::GridTrackFrF32(value) => PropertyValue::GridTrackFrF32(value),
-        crate::SgbinValueRef::SignalRef(value) => PropertyValue::SignalRef(value),
+        SgbinValueRef::Bool(value) => PropertyValue::Bool(value),
+        SgbinValueRef::I64(value) => PropertyValue::I64(value),
+        SgbinValueRef::F32(value) => PropertyValue::F32(value),
+        SgbinValueRef::String(value) => PropertyValue::String(value.to_owned()),
+        SgbinValueRef::NodeRef(value) => PropertyValue::NodeRef(value),
+        SgbinValueRef::Null => PropertyValue::Null,
+        SgbinValueRef::ColorRGBA8(value) => PropertyValue::ColorRGBA8(value),
+        SgbinValueRef::LengthU(value) => PropertyValue::LengthU(value),
+        SgbinValueRef::PercentF32(value) => PropertyValue::PercentF32(value),
+        SgbinValueRef::DurationMs(value) => PropertyValue::DurationMs(value),
+        SgbinValueRef::AngleRadF32(value) => PropertyValue::AngleRadF32(value),
+        SgbinValueRef::GridTrackFrF32(value) => PropertyValue::GridTrackFrF32(value),
+        SgbinValueRef::SignalRef(value) => PropertyValue::SignalRef(value),
     }
 }
 
