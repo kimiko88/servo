@@ -5,6 +5,7 @@
 //! is used.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::{NodeKind, PropertyValue, ResolvedDocument};
 
@@ -276,11 +277,25 @@ fn encode_value(
     })
 }
 
-/// A validated view of a SGBIN v1.1 buffer. Accessors are lifetime-bound to
-/// the original byte slice; only small index metadata is owned by the view.
+enum SceneBytes<'a> {
+    Borrowed(&'a [u8]),
+    Owned(Arc<[u8]>),
+}
+
+impl SceneBytes<'_> {
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Borrowed(bytes) => bytes,
+            Self::Owned(bytes) => bytes.as_ref(),
+        }
+    }
+}
+
+/// A validated view of a SGBIN v1.1 buffer. It either borrows an existing
+/// mmap/slice or owns an Arc-backed immutable snapshot for persistent hosts.
 #[derive(Clone, Debug)]
 pub struct SceneGraphView<'a> {
-    bytes: &'a [u8],
+    backing: SceneBytes<'a>,
     signal_offset: usize,
     signal_count: usize,
     prop_offset: usize,
@@ -341,8 +356,22 @@ pub enum SgbinValueRef<'a> {
 }
 
 impl<'a> SceneGraphView<'a> {
-    /// Validate the complete blob, then expose safe borrowed accessors.
+    /// Validate the complete blob, then expose zero-copy borrowed accessors.
     pub fn parse_zero_copy(bytes: &'a [u8]) -> Result<Self, SgbinError> {
+        Self::parse_backed(SceneBytes::Borrowed(bytes))
+    }
+
+    /// Validate and own an immutable SGBIN snapshot for a long-lived scene host.
+    ///
+    /// The table contents remain in one Arc allocation; only offsets and string
+    /// entry boundaries are indexed by the view. This allows a HybridScene to
+    /// safely own its base bytes without a self-referential borrow.
+    pub fn parse_owned(bytes: Vec<u8>) -> Result<SceneGraphView<'static>, SgbinError> {
+        SceneGraphView::parse_backed(SceneBytes::Owned(Arc::from(bytes)))
+    }
+
+    fn parse_backed(backing: SceneBytes<'a>) -> Result<Self, SgbinError> {
+        let bytes = backing.as_slice();
         if bytes.len() < HEADER_BYTES {
             return Err(SgbinError::TruncatedHeader);
         }
@@ -424,7 +453,7 @@ impl<'a> SceneGraphView<'a> {
 
         let string_entries = parse_string_table(bytes, string_offset, string_bytes)?;
         let view = Self {
-            bytes,
+            backing,
             signal_offset,
             signal_count,
             prop_offset,
@@ -442,6 +471,10 @@ impl<'a> SceneGraphView<'a> {
     /// Parse a read-only memory-mapped SGBIN snapshot without copying its tables.
     pub fn parse_mmap(mmap: &'a memmap2::Mmap) -> Result<Self, SgbinError> {
         Self::parse_zero_copy(mmap.as_ref())
+    }
+
+    fn bytes(&self) -> &[u8] {
+        self.backing.as_slice()
     }
 
     /// Number of scene nodes.
@@ -466,13 +499,13 @@ impl<'a> SceneGraphView<'a> {
         }
         let offset = self.node_offset + index * NODE_RECORD_BYTES;
         Ok(NodeRecord {
-            kind: NodeKind::try_from(get_u16(self.bytes, offset)?)?,
-            stable_node_id: get_u32(self.bytes, offset + 4)?,
-            first_child_index: decode_optional_index(get_u32(self.bytes, offset + 8)?),
-            next_sibling_index: decode_optional_index(get_u32(self.bytes, offset + 12)?),
-            subtree_bytes: get_u32(self.bytes, offset + 16)?,
-            prop_start: get_u32(self.bytes, offset + 20)?,
-            prop_count: get_u16(self.bytes, offset + 24)?,
+            kind: NodeKind::try_from(get_u16(self.bytes(), offset)?)?,
+            stable_node_id: get_u32(self.bytes(), offset + 4)?,
+            first_child_index: decode_optional_index(get_u32(self.bytes(), offset + 8)?),
+            next_sibling_index: decode_optional_index(get_u32(self.bytes(), offset + 12)?),
+            subtree_bytes: get_u32(self.bytes(), offset + 16)?,
+            prop_start: get_u32(self.bytes(), offset + 20)?,
+            prop_count: get_u16(self.bytes(), offset + 24)?,
         })
     }
 
@@ -496,14 +529,14 @@ impl<'a> SceneGraphView<'a> {
     }
 
     /// Return the string at a validated StringTable-relative entry offset.
-    pub fn string_at(&self, relative_offset: u32) -> Result<&'a str, SgbinError> {
+    pub fn string_at(&self, relative_offset: u32) -> Result<&str, SgbinError> {
         let index = self
             .string_entries
             .binary_search_by_key(&relative_offset, |entry| entry.0)
             .map_err(|_| SgbinError::InvalidStringReference(relative_offset))?;
         let (_, start, length) = self.string_entries[index];
         std::str::from_utf8(
-            self.bytes
+            self.bytes()
                 .get(start as usize..start as usize + length as usize)
                 .ok_or(SgbinError::InvalidStringTable)?,
         )
@@ -515,13 +548,13 @@ impl<'a> SceneGraphView<'a> {
         &self,
         node_index: usize,
         key: &str,
-    ) -> Result<Option<SgbinValueRef<'a>>, SgbinError> {
+    ) -> Result<Option<SgbinValueRef<'_>>, SgbinError> {
         let node = self.node(node_index)?;
         let start = node.prop_start as usize;
         let end = start + node.prop_count as usize;
         for index in start..end {
             let offset = self.prop_offset + index * PROP_RECORD_BYTES;
-            if self.string_at(get_u32(self.bytes, offset)?)? == key {
+            if self.string_at(get_u32(self.bytes(), offset)?)? == key {
                 return self.decode_property(index).map(Some);
             }
         }
@@ -547,20 +580,20 @@ impl<'a> SceneGraphView<'a> {
         &self,
         node_index: usize,
         key: &str,
-    ) -> Result<Option<&'a str>, SgbinError> {
+    ) -> Result<Option<&str>, SgbinError> {
         Ok(match self.property(node_index, key)? {
             Some(SgbinValueRef::String(value)) => Some(value),
             _ => None,
         })
     }
 
-    fn decode_property(&self, index: usize) -> Result<SgbinValueRef<'a>, SgbinError> {
+    fn decode_property(&self, index: usize) -> Result<SgbinValueRef<'_>, SgbinError> {
         if index >= self.prop_count {
             return Err(SgbinError::OutOfBounds("property index"));
         }
         let offset = self.prop_offset + index * PROP_RECORD_BYTES;
-        let kind = get_u16(self.bytes, offset + 4)?;
-        let payload = get_u64(self.bytes, offset + 8)?;
+        let kind = get_u16(self.bytes(), offset + 4)?;
+        let payload = get_u64(self.bytes(), offset + 8)?;
         let low = payload as u32;
         Ok(match kind {
             0 if payload <= 1 => SgbinValueRef::Bool(payload == 1),
@@ -591,14 +624,14 @@ impl<'a> SceneGraphView<'a> {
     fn validate_signals(&self) -> Result<(), SgbinError> {
         for index in 0..self.signal_count {
             let offset = self.signal_offset + index * SIGNAL_RECORD_BYTES;
-            let kind = get_u16(self.bytes, offset)?;
-            let ease = get_u16(self.bytes, offset + 2)?;
-            let source = get_u32(self.bytes, offset + 4)?;
-            let a = get_f32(self.bytes, offset + 8)?;
-            let b = get_f32(self.bytes, offset + 12)?;
-            let c = get_f32(self.bytes, offset + 16)?;
-            let current = get_f32(self.bytes, offset + 20)?;
-            if self.bytes[offset + 24..offset + 32].iter().any(|byte| *byte != 0)
+            let kind = get_u16(self.bytes(), offset)?;
+            let ease = get_u16(self.bytes(), offset + 2)?;
+            let source = get_u32(self.bytes(), offset + 4)?;
+            let a = get_f32(self.bytes(), offset + 8)?;
+            let b = get_f32(self.bytes(), offset + 12)?;
+            let c = get_f32(self.bytes(), offset + 16)?;
+            let current = get_f32(self.bytes(), offset + 20)?;
+            if self.bytes()[offset + 24..offset + 32].iter().any(|byte| *byte != 0)
                 || kind > 1
                 || ease > 5
                 || !a.is_finite()
@@ -638,10 +671,10 @@ impl<'a> SceneGraphView<'a> {
                 colors[cursor] = 1;
                 path.push(cursor);
                 let offset = self.signal_offset + cursor * SIGNAL_RECORD_BYTES;
-                if get_u16(self.bytes, offset)? == 0 {
+                if get_u16(self.bytes(), offset)? == 0 {
                     break;
                 }
-                let source = get_u32(self.bytes, offset + 4)?;
+                let source = get_u32(self.bytes(), offset + 4)?;
                 if source == NO_INDEX {
                     break;
                 }
@@ -673,7 +706,7 @@ impl<'a> SceneGraphView<'a> {
                 }
                 used[property_index] = true;
                 let offset = self.prop_offset + property_index * PROP_RECORD_BYTES;
-                let key_offset = get_u32(self.bytes, offset)?;
+                let key_offset = get_u32(self.bytes(), offset)?;
                 let key = self.string_at(key_offset)?;
                 if key.is_empty() || !keys_per_node[node_index].insert(key.to_owned()) {
                     return Err(SgbinError::InvalidPropertyKey {
@@ -681,7 +714,7 @@ impl<'a> SceneGraphView<'a> {
                         key: key.to_owned(),
                     });
                 }
-                if get_u16(self.bytes, offset + 6)? != 0 {
+                if get_u16(self.bytes(), offset + 6)? != 0 {
                     return Err(SgbinError::NonZeroReserved("PropTable flags"));
                 }
 
@@ -729,15 +762,15 @@ impl<'a> SceneGraphView<'a> {
 
         for index in 0..self.node_count {
             let offset = self.node_offset + index * NODE_RECORD_BYTES;
-            NodeKind::try_from(get_u16(self.bytes, offset)?)?;
-            if get_u16(self.bytes, offset + 2)? != 0 {
+            NodeKind::try_from(get_u16(self.bytes(), offset)?)?;
+            if get_u16(self.bytes(), offset + 2)? != 0 {
                 return Err(SgbinError::NonZeroReserved("NodeArena flags"));
             }
-            let stable_id = get_u32(self.bytes, offset + 4)?;
+            let stable_id = get_u32(self.bytes(), offset + 4)?;
             if stable_id == 0 || !stable_ids.insert(stable_id) {
                 return Err(SgbinError::InvalidStableNodeId(stable_id));
             }
-            if self.bytes[offset + 26..offset + 32]
+            if self.bytes()[offset + 26..offset + 32]
                 .iter()
                 .any(|byte| *byte != 0)
             {
