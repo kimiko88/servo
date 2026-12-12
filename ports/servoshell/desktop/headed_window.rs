@@ -421,6 +421,19 @@ impl HeadedWindow {
 
         let mut handled = true;
         ShortcutMatcher::from_event(key_event.event.clone())
+            .shortcut(CMD_OR_CONTROL, 'F', || {
+                self.gui.borrow_mut().open_uiai_find();
+            })
+            .optional_shortcut(
+                self.gui.borrow().has_uiai_selection(),
+                CMD_OR_CONTROL,
+                'C',
+                || {
+                    if let Err(error) = self.gui.borrow().copy_uiai_selected_to_clipboard() {
+                        log::warn!("Could not copy UIAI selection to clipboard: {error}");
+                    }
+                },
+            )
             .shortcut(CMD_OR_CONTROL, 'W', || {
                 window.close_webview(active_webview.id());
             })
@@ -1224,6 +1237,29 @@ impl PlatformWindow for HeadedWindow {
     fn show_console_message(&self, level: servo::ConsoleLogLevel, message: &str) {
         println!("{message}");
         log::log!(level.into(), "{message}");
+    }
+
+    /// Install the latest UIAI effective-preorder layout for native find/copy.
+    /// The SGBIN host calls this after its layout pass.
+    #[allow(dead_code)]
+    pub(crate) fn install_uiai_layout(&self, layout: &uiai_engine::HybridLayoutResult) {
+        self.gui.borrow_mut().install_uiai_layout(layout);
+    }
+
+    /// Forward a pointer-derived UIAI text selection into the shell clipboard path.
+    #[allow(dead_code)]
+    pub(crate) fn select_uiai_range(
+        &self,
+        start_xy: (f32, f32),
+        end_xy: (f32, f32),
+    ) -> bool {
+        self.gui.borrow_mut().select_uiai_range(start_xy, end_xy)
+    }
+
+    /// Return compositor-only UIAI search rectangles for the active WebRender frame.
+    #[allow(dead_code)]
+    pub(crate) fn take_uiai_highlight_paint_ops(&self) -> Vec<uiai_engine::PaintOp> {
+        self.gui.borrow().take_uiai_highlight_paint_ops()
     }
 
     fn notify_accessibility_tree_update(
