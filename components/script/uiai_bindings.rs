@@ -875,6 +875,9 @@ mod tests {
                 if (toggle.style.opacity !== "0.5" || toggle.style.transform !== "translateX(1px)" || toggle.style.display !== "none") {
                     throw new Error("legacy compositor style properties");
                 }
+                toggle.textContent = "Updated menu";
+                __drainUiAiJobs();
+                if (toggle.textContent !== "Updated menu") throw new Error("legacy textContent write");
             })();"#,
         );
 
