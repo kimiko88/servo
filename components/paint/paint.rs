@@ -490,6 +490,18 @@ impl Paint {
                     painter.update_epoch(webview_id, pipeline_id, epoch);
                 }
             },
+            PaintMessage::UiAiPaintStream(message) => {
+                let webview_id = message.webview_id;
+                if let Some(mut painter) = self.maybe_painter_mut(webview_id.into()) {
+                    painter.handle_ui_ai_paint_stream(message);
+                }
+            },
+            PaintMessage::UiAiDynamicUpdate(message) => {
+                let webview_id = message.webview_id;
+                if let Some(mut painter) = self.maybe_painter_mut(webview_id.into()) {
+                    painter.handle_ui_ai_dynamic_update(message);
+                }
+            },
             PaintMessage::SendDisplayList {
                 webview_id,
                 display_list_descriptor,
