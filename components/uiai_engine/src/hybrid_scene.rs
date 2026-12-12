@@ -180,6 +180,13 @@ pub enum NodePatch {
         /// Overlay child handles.
         children: Vec<OverlayId>,
     },
+    /// Set or replace one typed property on a base node without mutating SGBIN.
+    SetProperty {
+        /// Stable identity of the base node.
+        target_stable_id: u32,
+        /// Typed property value.
+        property: Property,
+    },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -187,6 +194,7 @@ struct PatchState {
     hidden: bool,
     replacement: Option<OverlayId>,
     inserted_children: Vec<OverlayId>,
+    properties: BTreeMap<String, Property>,
 }
 
 /// A hybrid scene: immutable validated base plus mutable, generation-safe overlays.
@@ -269,6 +277,20 @@ impl<'a> HybridScene<'a> {
                     .inserted_children
                     .extend(children);
             },
+            NodePatch::SetProperty {
+                target_stable_id,
+                property,
+            } => {
+                self.require_base_node(target_stable_id)?;
+                if property.key.is_empty() {
+                    return Err(LayoutError::InvalidTree);
+                }
+                self.patches
+                    .entry(target_stable_id)
+                    .or_default()
+                    .properties
+                    .insert(property.key.clone(), property);
+            },
         }
         Ok(())
     }
@@ -299,6 +321,18 @@ impl<'a> HybridScene<'a> {
         self.apply_patch(NodePatch::InsertChildren {
             parent_stable_id,
             children,
+        })
+    }
+
+    /// Set or replace a property on an immutable base node through its overlay patch.
+    pub fn set_property(
+        &mut self,
+        target_stable_id: u32,
+        property: Property,
+    ) -> Result<(), LayoutError> {
+        self.apply_patch(NodePatch::SetProperty {
+            target_stable_id,
+            property,
         })
     }
 
@@ -398,6 +432,14 @@ pub struct HybridLayoutResult {
     pub boxes: Vec<LayoutBox>,
     /// Stable node identities parallel to boxes.
     pub stable_node_ids: Vec<u32>,
+    /// Parent index for each node in effective preorder.
+    pub parent_indices: Vec<Option<usize>>,
+    /// Stacking z value parallel to each node.
+    pub z_values: Vec<i32>,
+    /// Whether each node clips descendant hit testing.
+    pub clip_flags: Vec<bool>,
+    /// Whether each node participates in layout and hit testing.
+    pub visible: Vec<bool>,
     /// Number of effective nodes visited.
     pub nodes_visited: usize,
     /// Nodes processed in constraints-down pass.
@@ -622,6 +664,13 @@ pub fn compute_layout_hybrid(
 
     result.nodes_visited = flat.len();
     result.stable_node_ids = flat.iter().map(|node| node.stable_id).collect();
+    result.parent_indices = flat.iter().map(|node| node.parent).collect();
+    result.z_values = flat
+        .iter()
+        .map(|node| node.number("z").unwrap_or(0.0).clamp(i32::MIN as f32, i32::MAX as f32) as i32)
+        .collect();
+    result.clip_flags = flat.iter().map(|node| node.properties.contains_key("clip.overflow")).collect();
+    result.visible = flat.iter().map(|node| node.bool("visible") != Some(false)).collect();
     result.boxes = flat.iter().map(|node| node.rect).collect();
     result
 }
@@ -677,10 +726,16 @@ fn flatten_effective_scene(scene: &HybridScene<'_>) -> Result<Vec<FlatNode>, Lay
                     return Err(LayoutError::DuplicateStableNodeId(record.stable_node_id));
                 }
                 let node_index = flat.len();
+                let mut properties = read_base_properties(&scene.base, index)?;
+                if let Some(patch) = patch {
+                    for (key, property) in &patch.properties {
+                        properties.insert(key.clone(), layout_value(&property.value));
+                    }
+                }
                 let node = FlatNode::new(
                     record.stable_node_id,
                     record.kind,
-                    read_base_properties(&scene.base, index)?,
+                    properties,
                     parent,
                 );
                 if let Some(parent) = parent {
@@ -769,6 +824,7 @@ fn read_base_properties(
         "gap", "row-gap", "column-gap", "columns", "grid-template-columns",
         "text", "font-size", "css.font-size", "class", "align", "pack", "display",
         "css.grid-template-columns", "css.grid-template-rows",
+        "z", "clip.overflow", "visible", "transform", "opacity",
     ] {
         if let Some(value) = view.property(index, key)? {
             properties.insert(key.to_owned(), value_to_layout(value));
