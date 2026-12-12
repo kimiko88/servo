@@ -1756,6 +1756,15 @@ where
         trace_script_msg!(content, "{source_pipeline_id}: {content:?}");
 
         match content {
+            ScriptToConstellationMessage::UiAiSetPipelineMode(requested_pipeline_id, mode) => {
+                if requested_pipeline_id != source_pipeline_id {
+                    warn!(
+                        "Ignoring UIAI mode update for {requested_pipeline_id} from {source_pipeline_id}"
+                    );
+                    return;
+                }
+                self.ui_ai_pipeline_modes.insert(source_pipeline_id, mode);
+            },
             ScriptToConstellationMessage::UiAiRequestDeopt(requested_pipeline_id, reason) => {
                 if requested_pipeline_id != source_pipeline_id {
                     warn!(
