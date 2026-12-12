@@ -240,6 +240,8 @@ fn decode_command(
         value if value == MutationOpcode::SetOpacity as u16 => MutationOpcode::SetOpacity,
         value if value == MutationOpcode::SetTransformToken as u16 => MutationOpcode::SetTransformToken,
         value if value == MutationOpcode::SetVisibility as u16 => MutationOpcode::SetVisibility,
+        value if value == MutationOpcode::SetText as u16 => MutationOpcode::SetText,
+        value if value == MutationOpcode::SetInputValue as u16 => MutationOpcode::SetInputValue,
         _ => return Err(deopt_reason::UNSUPPORTED_MUTATION),
     };
 
@@ -336,6 +338,21 @@ fn decode_command(
             Ok(Some(PendingMutation::Property {
                 stable_node_id: record.stable_node_id,
                 property: Property::new("visible", PropertyValue::Bool(command.arg0 != 0)),
+                dirty: DirtyFlag::LayoutRequired,
+            }))
+        },
+        MutationOpcode::SetText | MutationOpcode::SetInputValue => {
+            let record = scene
+                .base()
+                .node(command.target_idx as usize)
+                .map_err(|_| deopt_reason::INVALID_MUTATION_TARGET)?;
+            let value = shared
+                .utf8_slice(command.arg0, command.arg1)
+                .map_err(|_| deopt_reason::INVALID_UTF8)?;
+            let key = if opcode == MutationOpcode::SetText { "text" } else { "attr.value" };
+            Ok(Some(PendingMutation::Property {
+                stable_node_id: record.stable_node_id,
+                property: Property::new(key, PropertyValue::String(value.to_owned())),
                 dirty: DirtyFlag::LayoutRequired,
             }))
         },
