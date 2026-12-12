@@ -1,0 +1,19 @@
+[package]
+name = "uiai_engine"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Safe UIAI HTML/CSS conversion, SGBIN validation, and hybrid scene layout."
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+memmap2 = { workspace = true }
+
+[lints]
+workspace = true
