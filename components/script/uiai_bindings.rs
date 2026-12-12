@@ -59,7 +59,7 @@ pub(crate) struct UiAiScriptHost {
     interner: HandleInterner,
     legacy_ids: LegacyIdMap,
     class_bindings: Vec<(u32, String, u32)>,
-    node_info: Vec<(u32, String, String, String, String, u32)>,
+    node_info: Vec<(u32, String, String, String, String, u32, String, String, String)>,
     in_native_call: std::cell::Cell<bool>,
     pending_deopt_reason: std::cell::Cell<u32>,
 }
@@ -119,6 +119,13 @@ impl UiAiScriptHost {
                     Some(uiai_engine::PropertyValue::String(value)) => value.clone(),
                     _ => String::new(),
                 };
+                let read_style = |key: &str| match node.property(key) {
+                    Some(uiai_engine::PropertyValue::String(value)) => value.clone(),
+                    Some(uiai_engine::PropertyValue::F32(value))
+                    | Some(uiai_engine::PropertyValue::LengthU(value))
+                    | Some(uiai_engine::PropertyValue::PercentF32(value)) => value.to_string(),
+                    _ => String::new(),
+                };
                 (
                     index as u32,
                     read("tag"),
@@ -126,6 +133,9 @@ impl UiAiScriptHost {
                     subtree_text[index].clone(),
                     read("attr.value"),
                     node.children.len() as u32,
+                    read_style("opacity"),
+                    read_style("transform"),
+                    read_style("display"),
                 )
             })
             .collect::<Vec<_>>();
@@ -385,7 +395,7 @@ fn make_node_info_object(cx: &mut JSContext, host: &UiAiScriptHost) -> Option<*m
         return None;
     }
 
-    for (node_index, tag, classes, text, value, child_count) in &host.node_info {
+    for (node_index, tag, classes, text, value, child_count, opacity, transform, display) in &host.node_info {
         let node_key = CString::new(node_index.to_string()).ok()?;
         rooted!(&in(cx) let record = JS_NewPlainObject(cx));
         if record.get().is_null() {
@@ -396,6 +406,9 @@ fn make_node_info_object(cx: &mut JSContext, host: &UiAiScriptHost) -> Option<*m
             ("className", classes),
             ("textContent", text),
             ("value", value),
+            ("opacity", opacity),
+            ("transform", transform),
+            ("display", display),
         ] {
             if !define_string_property(
                 cx,
