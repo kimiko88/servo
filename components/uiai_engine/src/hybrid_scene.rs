@@ -473,6 +473,7 @@ impl FlatNode {
 enum Task {
     Base { index: usize, parent: Option<usize> },
     Overlay { id: OverlayId, parent: Option<usize> },
+    Finalize { index: usize },
 }
 
 /// Compute layout over the effective immutable-base-plus-overlay tree.
@@ -643,10 +644,7 @@ fn flatten_effective_scene(scene: &HybridScene<'_>) -> Result<Vec<FlatNode>, Lay
                     continue;
                 }
                 if let Some(replacement) = patch.and_then(|patch| patch.replacement) {
-                    stack.push(Task::Overlay {
-                        id: replacement,
-                        parent,
-                    });
+                    stack.push(Task::Overlay { id: replacement, parent });
                     continue;
                 }
 
@@ -654,7 +652,7 @@ fn flatten_effective_scene(scene: &HybridScene<'_>) -> Result<Vec<FlatNode>, Lay
                     return Err(LayoutError::DuplicateStableNodeId(record.stable_node_id));
                 }
                 let node_index = flat.len();
-                let mut node = FlatNode::new(
+                let node = FlatNode::new(
                     record.stable_node_id,
                     record.kind,
                     read_base_properties(&scene.base, index)?,
@@ -664,14 +662,6 @@ fn flatten_effective_scene(scene: &HybridScene<'_>) -> Result<Vec<FlatNode>, Lay
                     flat[parent].children.push(node_index);
                 }
                 flat.push(node);
-
-                let mut children = scene.base.children(index)?;
-                if let Some(patch) = patch {
-                    for child in &patch.inserted_children {
-                        children.push(u32::MAX);
-                        let _ = child;
-                    }
-                }
 
                 let mut tasks = Vec::new();
                 for child in scene.base.children(index)? {
@@ -688,10 +678,12 @@ fn flatten_effective_scene(scene: &HybridScene<'_>) -> Result<Vec<FlatNode>, Lay
                         });
                     }
                 }
+                // Finalize executes after all children and descendants. It
+                // precomputes the subtree cardinality once for this node.
+                stack.push(Task::Finalize { index: node_index });
                 for child in tasks.into_iter().rev() {
                     stack.push(child);
                 }
-                let _ = &mut children;
             },
             Task::Overlay { id, parent } => {
                 if !overlay_ids.insert(id) {
@@ -710,16 +702,28 @@ fn flatten_effective_scene(scene: &HybridScene<'_>) -> Result<Vec<FlatNode>, Lay
                     .iter()
                     .map(|property| (property.key.clone(), layout_value(&property.value)))
                     .collect();
+                let children = overlay.children.clone();
                 flat.push(FlatNode::new(overlay.stable_id, overlay.kind, properties, parent));
                 if let Some(parent) = parent {
                     flat[parent].children.push(node_index);
                 }
-                for child in overlay.children.iter().rev() {
+                stack.push(Task::Finalize { index: node_index });
+                for child in children.into_iter().rev() {
                     stack.push(Task::Overlay {
-                        id: *child,
+                        id: child,
                         parent: Some(node_index),
                     });
                 }
+            },
+            Task::Finalize { index } => {
+                let children = flat[index].children.clone();
+                let mut subtree_size = 1_usize;
+                for child in children {
+                    subtree_size = subtree_size
+                        .checked_add(flat[child].subtree_size)
+                        .ok_or(LayoutError::InvalidTree)?;
+                }
+                flat[index].subtree_size = subtree_size;
             },
         }
     }
