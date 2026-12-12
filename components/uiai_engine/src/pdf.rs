@@ -63,7 +63,7 @@ pub fn emit_paginated_pdf_pages(
         resources: resources.clone(),
     };
     stream.validate()?;
-    let page_operations = paginate_ops(ops)?;
+    let page_operations = paginate_ops(ops);
     write_pdf(&page_operations, resources)
 }
 
