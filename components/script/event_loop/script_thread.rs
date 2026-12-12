@@ -4661,10 +4661,10 @@ impl ScriptThread {
                 .filter_map(|(pipeline_id, document)| {
                     let reason_code = document.window().uiai_deopt_reason_code()?;
                     let reason = deopt_reason_from_uiai_code(reason_code);
-                    if !reported.insert(pipeline_id) {
+                    if !reported.insert(*pipeline_id) {
                         return None;
                     }
-                    Some((document.window().webview_id(), pipeline_id, reason))
+                    Some((document.window().webview_id(), *pipeline_id, reason))
                 })
                 .collect::<Vec<_>>()
         };
