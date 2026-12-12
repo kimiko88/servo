@@ -256,6 +256,12 @@ impl UiAiModeStateMachine {
                     UiAiMode::ServoNative
                 } else if site_policy == Some(SitePolicy::PreferServoNative) {
                     UiAiMode::ServoNative
+                } else if site_policy == Some(SitePolicy::PreferUiAiGeneral) {
+                    self.deopt_mode(
+                        "cached site policy prefers UIAI general mode".to_owned(),
+                        input.ui_ai_general_available,
+                        input.explicit_web_fallback_available,
+                    )
                 } else if requires_deopt {
                     self.deopt_mode(
                         "HTML conversion is outside the proven fast subset".to_owned(),
@@ -548,6 +554,27 @@ mod tests {
             machine.request_deopt("explicit Web alternative", false, true),
             UiAiMode::ServoNativeFallback {
                 reason: "explicit Web alternative".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn cached_ui_ai_general_policy_is_applied_to_opted_in_html() {
+        let mut machine = UiAiModeStateMachine::default();
+        let input = PipelineSelectionInput {
+            representation: DocumentRepresentation::Html,
+            engine_enabled: true,
+            explicit_html_opt_in: true,
+            sgbin_validated: true,
+            conversion_requires_deopt: false,
+            ui_ai_general_available: true,
+            explicit_web_fallback_available: false,
+        };
+
+        assert_eq!(
+            machine.select(input, Some(SitePolicy::PreferUiAiGeneral), None),
+            UiAiMode::UiAiGeneral {
+                reason: "cached site policy prefers UIAI general mode".to_owned(),
             }
         );
     }
