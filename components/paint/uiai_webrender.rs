@@ -21,7 +21,7 @@ use webrender_api::{
     CommonItemProperties, ComplexClipRegion, DisplayListBuilder, DynamicProperties,
     ExtendMode, FilterOp, FontInstanceKey, GlyphOptions, GradientStop, ImageKey,
     ImageRendering, LayoutSideOffsets, MixBlendMode, NormalBorder, PrimitiveFlags,
-    PropertyBinding, PropertyBindingKey, PropertyValue, RasterSpace, ReferenceFrameKind,
+    PropertyBinding, PropertyBindingKey, RasterSpace, ReferenceFrameKind,
     Shadow, SpaceAndClipInfo, SpatialId, SpatialTreeItemKey, StackingContextFlags,
     TransformStyle,
 };
@@ -199,7 +199,9 @@ pub fn translate_paint_stream(
         ..UiAiDisplayListStats::default()
     };
     let mut current_spatial = pipeline_spatial_id;
-    let mut clip_chain = None;
+    let root_clip = builder.define_clip_rect(pipeline_spatial_id, viewport);
+    let root_clip_chain = builder.define_clip_chain(None, std::iter::once(root_clip));
+    let mut clip_chain = Some(root_clip_chain);
     let mut clip_stack: Vec<Option<webrender_api::ClipChainId>> = Vec::new();
     let mut spatial_stack = Vec::new();
     let mut layer_stack = Vec::new();
