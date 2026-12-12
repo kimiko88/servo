@@ -22,7 +22,7 @@ pub use font::{
 };
 pub use font_context::{
     CspViolationHandler, FinishedWebFontLoad, FontContext, FontContextWebFontMethods,
-    NetworkTimingHandler, WebFontDocumentContext,
+    NetworkTimingHandler, WebFontDocumentContext, WebRenderShapedText,
 };
 pub use font_store::FontTemplates;
 pub use fonts_traits::*;
