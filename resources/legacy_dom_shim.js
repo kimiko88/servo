@@ -14,7 +14,8 @@
         MUTATION_OBSERVER: 0x4203,
         COMPUTED_STYLE: 0x4204,
         INNER_HTML_SCRIPT: 0x4205,
-        UNSUPPORTED_SELECTOR: 0x4206
+        UNSUPPORTED_SELECTOR: 0x4206,
+        TEXT_CONTENT_REPLACEMENT: 0x4207
     });
 
     function deopt(reason, detail) {
@@ -137,7 +138,7 @@
             // entire child list. That mutation cannot be faithfully represented
             // as a leaf text patch, so force the native DOM pipeline.
             if (this._childCount !== 0) {
-                deopt(REASON.MUTATION_OBSERVER, "textContent replacement would remove legacy child nodes");
+                deopt(REASON.TEXT_CONTENT_REPLACEMENT, "textContent replacement would remove legacy child nodes");
                 return;
             }
             this._text = String(value);
