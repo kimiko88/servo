@@ -116,8 +116,9 @@ pub struct Gui {
     /// regains system focus.
     webview_widget_focused: bool,
 
-    /// Native UIAI text/search state. It is populated by the SGBIN layout host.
-    uiai_interaction: UiAiInteraction,
+    /// UIAI search/selection state kept per WebView so tabs do not share text indexes.
+    uiai_interactions: HashMap<WebViewId, UiAiInteraction>,
+    active_uiai_webview_id: Option<WebViewId>,
     uiai_find_query: String,
     uiai_find_needs_focus: bool,
 }
@@ -298,7 +299,8 @@ impl Gui {
             sent_webview_accesskit_trees: Default::default(),
             pending_accesskit_updates: vec![],
             webview_widget_focused: false,
-            uiai_interaction: UiAiInteraction::default(),
+            uiai_interactions: HashMap::new(),
+            active_uiai_webview_id: None,
             uiai_find_query: String::new(),
             uiai_find_needs_focus: false,
         }
@@ -315,22 +317,34 @@ impl Gui {
     }
 
     pub(crate) fn open_uiai_find(&mut self) {
-        self.uiai_interaction.open_find();
+        if let Some(webview_id) = self.active_uiai_webview_id {
+            self.uiai_interactions.entry(webview_id).or_default().open_find();
+        }
         self.uiai_find_needs_focus = true;
     }
 
     pub(crate) fn has_uiai_selection(&self) -> bool {
-        self.uiai_interaction.has_selection()
+        self.active_uiai_webview_id
+            .and_then(|id| self.uiai_interactions.get(&id))
+            .is_some_and(UiAiInteraction::has_selection)
     }
 
     pub(crate) fn copy_uiai_selected_to_clipboard(&self) -> Result<(), String> {
-        self.uiai_interaction.copy_selected_to_clipboard()
+        self.active_uiai_webview_id
+            .and_then(|id| self.uiai_interactions.get(&id))
+            .ok_or_else(|| "No active UIAI WebView".to_owned())?
+            .copy_selected_to_clipboard()
     }
 
     #[allow(dead_code)]
-    pub(crate) fn install_uiai_layout(&mut self, layout: &HybridLayoutResult) {
-        self.uiai_interaction.install_layout(layout);
-        self.uiai_interaction.search(&self.uiai_find_query, false);
+    pub(crate) fn install_uiai_layout(
+        &mut self,
+        webview_id: WebViewId,
+        layout: &HybridLayoutResult,
+    ) {
+        let interaction = self.uiai_interactions.entry(webview_id).or_default();
+        interaction.install_layout(layout);
+        interaction.search(&self.uiai_find_query, false);
     }
 
     #[allow(dead_code)]
@@ -339,12 +353,23 @@ impl Gui {
         start_xy: (f32, f32),
         end_xy: (f32, f32),
     ) -> bool {
-        self.uiai_interaction.select_range(start_xy, end_xy)
+        self.active_uiai_webview_id
+            .and_then(|id| self.uiai_interactions.get_mut(&id))
+            .is_some_and(|interaction| interaction.select_range(start_xy, end_xy))
     }
 
     #[allow(dead_code)]
     pub(crate) fn take_uiai_highlight_paint_ops(&self) -> Vec<PaintOp> {
-        self.uiai_interaction.highlight_paint_ops()
+        self.active_uiai_webview_id
+            .and_then(|id| self.uiai_interactions.get(&id))
+            .map(UiAiInteraction::highlight_paint_ops)
+            .unwrap_or_default()
+    }
+
+    fn active_uiai_find_visible(&self) -> bool {
+        self.active_uiai_webview_id
+            .and_then(|id| self.uiai_interactions.get(&id))
+            .is_some_and(UiAiInteraction::find_visible)
     }
 
     pub(crate) fn on_window_event(
@@ -467,6 +492,13 @@ impl Gui {
         window: &ServoShellWindow,
         headed_window: &headed_window::HeadedWindow,
     ) {
+        self.active_uiai_webview_id = window.active_webview().map(|webview| webview.id());
+        if let Some(webview_id) = self.active_uiai_webview_id {
+            if let Some(interaction) = self.uiai_interactions.get_mut(&webview_id) {
+                interaction.search(&self.uiai_find_query, false);
+            }
+        }
+
         self.rendering_context
             .make_current()
             .expect("Could not make RenderingContext current");
@@ -623,7 +655,7 @@ impl Gui {
                     );
                 });
 
-                if self.uiai_interaction.find_visible() {
+                if self.active_uiai_find_visible() {
                     let mut close_find = false;
                     Panel::top("uiai_find").show(ctx, |ui| {
                         ui.horizontal(|ui| {
@@ -638,16 +670,28 @@ impl Gui {
                                 self.uiai_find_needs_focus = false;
                             }
                             if response.changed() {
-                                self.uiai_interaction.search(&self.uiai_find_query, false);
+                                if let Some(webview_id) = self.active_uiai_webview_id {
+                                    if let Some(interaction) = self.uiai_interactions.get_mut(&webview_id) {
+                                        interaction.search(&self.uiai_find_query, false);
+                                    }
+                                }
                             }
-                            ui.label(format!("{} matches", self.uiai_interaction.match_count()));
+                            let match_count = self.active_uiai_webview_id
+                                .and_then(|id| self.uiai_interactions.get(&id))
+                                .map(UiAiInteraction::match_count)
+                                .unwrap_or_default();
+                            ui.label(format!("{match_count} matches"));
                             if ui.button("×").clicked() {
                                 close_find = true;
                             }
                         });
                     });
                     if close_find {
-                        self.uiai_interaction.close_find();
+                        if let Some(webview_id) = self.active_uiai_webview_id {
+                            if let Some(interaction) = self.uiai_interactions.get_mut(&webview_id) {
+                                interaction.close_find();
+                            }
+                        }
                         self.uiai_find_query.clear();
                     }
                 }
