@@ -995,6 +995,11 @@ pub(crate) struct ParserContext {
     /// will be a non-aliased copy of the origin.
     source_origin: Option<MutableOrigin>,
     document: Option<Trusted<Document>>,
+    /// Raw body for explicitly declared application/vnd.uiai+sgbin / text/uiai responses.
+    /// This path deliberately has no ServoParser or DOM Document.
+    uiai_body: Option<Vec<u8>>,
+    /// The SGBIN collector exceeded its memory budget.
+    uiai_body_overflowed: bool,
 }
 
 impl ParserContext {
@@ -1029,6 +1034,8 @@ impl ParserContext {
             target_snapshot_params,
             source_origin,
             document: None,
+            uiai_body: None,
+            uiai_body_overflowed: false,
         }
     }
 
@@ -1474,6 +1481,12 @@ impl ParserContext {
             origin.clone(),
             self.navigation_params.inherited_cookie_url.clone(),
         ) else {
+            // Explicit SGBIN responses have been removed from the normal
+            // navigation path by ScriptThread before Window/Document/Layout
+            // creation. Keep only the network body until EOF.
+            if script_thread.is_ui_ai_pending_load(self.pipeline_id) {
+                self.uiai_body = Some(Vec::new());
+            }
             return;
         };
 
@@ -1634,6 +1647,19 @@ impl ParserContext {
         if self.is_synthesized_document {
             return;
         }
+        if let Some(body) = self.uiai_body.as_mut() {
+            const MAX_UIAI_BODY_BYTES: usize = 64 * 1024 * 1024;
+            if self.uiai_body_overflowed {
+                return;
+            }
+            if body.len().saturating_add(payload.len()) > MAX_UIAI_BODY_BYTES {
+                body.clear();
+                self.uiai_body_overflowed = true;
+                return;
+            }
+            body.extend_from_slice(payload.as_ref());
+            return;
+        }
         let Some(parser) = self.parser.as_ref().map(|p| p.root()) else {
             return;
         };
@@ -1662,10 +1688,20 @@ impl ParserContext {
     // Resource listeners are called via net_traits::Action::process, which handles submission for them
     pub(crate) fn process_response_eof(
         mut self,
+        script_thread: &ScriptThread,
         cx: &mut JSContext,
         status: Result<(), NetworkError>,
         timing: ResourceFetchTiming,
     ) {
+        if let Some(body) = self.uiai_body.take() {
+            if self.uiai_body_overflowed || status.is_err() {
+                script_thread.abort_ui_ai_load(self.pipeline_id, self.webview_id);
+                return;
+            }
+            script_thread.finish_ui_ai_load(self.pipeline_id, body);
+            return;
+        }
+
         let parser = self.parser.as_ref().map(|parser| parser.root());
         if parser.as_ref().is_some_and(|parser| parser.aborted.get()) ||
             self.is_synthesized_document
