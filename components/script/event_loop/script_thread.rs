@@ -18,7 +18,7 @@
 //! loop.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::default::Default;
 use std::ops::ControlFlow;
 use std::option::Option;
@@ -50,7 +50,10 @@ use embedder_traits::{
 use encoding_rs::Encoding;
 use fonts::{FontContext, SystemFontServiceProxy, WebFontLoadEvent};
 use headers::{HeaderMapExt, LastModified, ReferrerPolicy as ReferrerPolicyHeader};
-use http::header::REFRESH;
+use http::header::{
+    CACHE_CONTROL, ETAG, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED, REFRESH, VARY,
+};
+use http::{HeaderValue, Method};
 use hyper_serde::Serde;
 use jiff::ZonedDateTime;
 use js::context::{JSContext, NoGC};
@@ -65,12 +68,15 @@ use metrics::MAX_TASK_NS;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::fetch::fetch_controller::FetchController;
 use net_traits::image_cache::{ImageCache, ImageCacheFactory, ImageCacheResponseMessage};
-use net_traits::pub_domains::is_same_site;
-use net_traits::request::{Referrer, RequestId, UpgradeInsecureNavigations};
+use net_traits::pub_domains::{Site, is_same_site};
+use net_traits::request::{
+    CacheMode, Origin as RequestOrigin, Referrer, RequestBuilder, RequestId,
+    UpgradeInsecureNavigations,
+};
 use net_traits::response::ResponseInit;
 use net_traits::{
     FetchMetadata, FetchResponseMsg, Metadata, NetworkError, ResourceFetchTiming, ResourceThreads,
-    ResourceTimingType,
+    ResourceTimingType, UiAiCacheLookup, UiAiCacheRecordKind, UiAiCacheState,
 };
 use paint_api::{
     CrossProcessPaintApi, PinchZoomInfos, PipelineExitSource, UiAiDynamicValues,
@@ -99,7 +105,8 @@ use servo_base::threadboost::{BoostAffinity, ThreadPriority};
 use servo_base::{Epoch, generic_channel};
 use uiai_engine::{
     classify_content_type, compute_layout_hybrid, emit_paint_stream, Constraints, DocumentRepresentation,
-    HybridScene, SceneGraphView,
+    digest_vary_headers, HybridScene, PartitionKeyInput, PartitionedCacheKey, SceneGraphView,
+    CONVERTER_VERSION,
 };
 use webrender_api::units::{LayoutPoint, LayoutRect, LayoutSize};
 #[cfg(feature = "webgl")]
@@ -202,6 +209,154 @@ fn deopt_reason_from_uiai_code(code: u32) -> DeoptReason {
         },
         _ => DeoptReason::UnsupportedLayout,
     }
+}
+
+
+/// Per-navigation state for the UIAI representation cache. The key is created
+/// before Fetch starts and is retained through a possible conditional response.
+#[derive(Clone)]
+struct UiAiNavigationCacheState {
+    key: String,
+    request_url: String,
+    request_header_names: Vec<String>,
+    entry: Option<UiAiCacheLookup>,
+    rendered: bool,
+    epoch: u32,
+}
+
+fn build_uiai_navigation_cache_key(
+    load: &InProgressLoad,
+    request: &RequestBuilder,
+) -> Option<(PartitionedCacheKey, Vec<String>)> {
+    // The current RequestClient implementation has no network partition key
+    // for nested navigations. Bypass those loads rather than share entries
+    // across top-level sites until Fetch supplies the actual partition key.
+    if load.parent_info.is_some()
+        || request.method != Method::GET
+        || request.body.is_some()
+        || request.cache_mode != CacheMode::Default
+        || request.reload_navigation
+    {
+        return None;
+    }
+
+    let url = &load.load_data.url;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+
+    let target_origin = url.origin();
+    let client_origin = request
+        .client
+        .as_ref()
+        .and_then(|client| match &client.origin {
+            RequestOrigin::Origin(origin) => Some(origin),
+            RequestOrigin::Client => None,
+        })
+        .or_else(|| match &request.origin {
+            RequestOrigin::Origin(origin) => Some(origin),
+            RequestOrigin::Client => None,
+        });
+
+    // Top-level navigations can safely partition by their destination origin
+    // while RequestClient.network_partition_key is still unset in navigation.rs.
+    let top_level_site = request
+        .client
+        .as_ref()
+        .and_then(|client| client.network_partition_key.as_ref())
+        .map(|site| match site {
+            Site::Opaque(origin) => format!("opaque:{origin:?}"),
+            Site::Tuple { scheme, host } => format!("{scheme}://{host:?}"),
+        })
+        .unwrap_or_else(|| format!("top-level:{target_origin:?}"));
+    let frame_origin = client_origin
+        .map(|origin| format!("{origin:?}"))
+        .unwrap_or_else(|| format!("{target_origin:?}"));
+    let header_cross_site = request
+        .headers
+        .get("sec-fetch-site")
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.eq_ignore_ascii_case("cross-site"));
+    let is_cross_site = header_cross_site
+        .unwrap_or_else(|| client_origin.is_some_and(|origin| !is_same_site(origin, &target_origin)));
+
+    let dpr_milli = request
+        .headers
+        .get("dpr")
+        .or_else(|| request.headers.get("sec-ch-dpr"))
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite() && *value >= 0.0)
+        .map(|value| (value * 1000.0).round().min(u32::MAX as f64) as u32)
+        .unwrap_or(1000);
+    let color_scheme = request
+        .headers
+        .get("sec-ch-prefers-color-scheme")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("unspecified")
+        .to_ascii_lowercase();
+
+    let request_headers: BTreeMap<String, String> = request
+        .headers
+        .iter()
+        .filter_map(|(name, value)| {
+            value
+                .to_str()
+                .ok()
+                .map(|value| (name.as_str().to_ascii_lowercase(), value.to_owned()))
+        })
+        .collect();
+    let mut request_header_names: Vec<String> = request_headers.keys().cloned().collect();
+    request_header_names.sort();
+    request_header_names.dedup();
+
+    // Hash every header already present on RequestBuilder. This is deliberately
+    // conservative: a response Vary field can only be cached when all of its
+    // names are represented here, preventing reuse across unkeyed variants.
+    let vary_key = request_header_names.join(",");
+    let vary_digest = digest_vary_headers(Some(&vary_key), &request_headers);
+    let normalized_url = url
+        .as_str()
+        .split('#')
+        .next()
+        .unwrap_or(url.as_str())
+        .to_owned();
+
+    Some((
+        PartitionedCacheKey::new(&PartitionKeyInput {
+            converter_version: CONVERTER_VERSION.to_owned(),
+            top_level_site,
+            frame_origin,
+            is_cross_site,
+            dpr_milli,
+            color_scheme,
+            vary_digest,
+            normalized_url,
+        }),
+        request_header_names,
+    ))
+}
+
+fn ui_ai_response_headers(metadata: Option<&Metadata>) -> (Option<String>, Option<String>, Option<String>, Option<String>) {
+    let headers = metadata.and_then(|metadata| metadata.headers.as_deref());
+    let read = |name| headers
+        .and_then(|headers| headers.get(name))
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    (read(&CACHE_CONTROL), read(&VARY), read(&ETAG), read(&LAST_MODIFIED))
+}
+
+fn vary_is_covered(vary: Option<&str>, request_header_names: &[String]) -> bool {
+    vary.unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .all(|name| {
+            name != "*"
+                && request_header_names
+                    .iter()
+                    .any(|candidate| candidate.eq_ignore_ascii_case(name))
+        })
 }
 
 pub(crate) struct RealmPrerequisites {
@@ -341,6 +496,14 @@ pub struct ScriptThread {
     /// Response bytes for each explicitly UIAI-routed navigation.
     #[no_trace]
     uiai_response_bodies: RefCell<FxHashMap<PipelineId, Vec<u8>>>,
+
+    /// Fresh/SWR UIAI lookup state retained through the matching network response.
+    #[no_trace]
+    uiai_navigation_cache: RefCell<FxHashMap<PipelineId, UiAiNavigationCacheState>>,
+
+    /// HTTP validators and cache directives captured before the SGBIN body is consumed.
+    #[no_trace]
+    uiai_response_metadata: RefCell<FxHashMap<PipelineId, Metadata>>,
 
     /// A vector containing parser contexts which have not yet been fully processed
     incomplete_parser_contexts: IncompleteParserContexts,
@@ -1040,6 +1203,8 @@ impl ScriptThread {
                     incomplete_loads: DomRefCell::new(vec![]),
                     uiai_pending_loads: DomRefCell::new(vec![]),
                     uiai_response_bodies: Default::default(),
+                    uiai_navigation_cache: Default::default(),
+                    uiai_response_metadata: Default::default(),
                     incomplete_parser_contexts: IncompleteParserContexts(RefCell::new(vec![])),
                     senders,
                     receivers,
