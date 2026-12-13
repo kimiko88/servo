@@ -4989,6 +4989,29 @@ impl ScriptThread {
             },
         };
 
+        // A SWR refresh is ancillary once the cached scene has been activated.
+        // Do not let ParserContext turn a failed background revalidation into
+        // a network-error document that replaces the still-usable stale scene.
+        let keep_stale_scene = fetch_metadata.is_err()
+            && self
+                .uiai_navigation_cache
+                .borrow()
+                .get(&id)
+                .is_some_and(|state| state.rendered);
+        if keep_stale_scene {
+            self.incomplete_parser_contexts
+                .0
+                .borrow_mut()
+                .retain(|(pipeline_id, _)| *pipeline_id != id);
+            self.incomplete_loads
+                .borrow_mut()
+                .retain(|load| load.pipeline_id != id);
+            self.uiai_navigation_cache.borrow_mut().remove(&id);
+            self.uiai_response_metadata.borrow_mut().remove(&id);
+            self.uiai_response_bodies.borrow_mut().remove(&id);
+            return;
+        }
+
         let mut incomplete_parser_contexts = self.incomplete_parser_contexts.0.borrow_mut();
         let parser = incomplete_parser_contexts
             .iter_mut()
