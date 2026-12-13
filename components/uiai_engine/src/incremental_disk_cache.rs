@@ -114,9 +114,11 @@ pub fn digest_vary_headers(
         let value = request_headers
             .iter()
             .find(|(candidate, _)| candidate.eq_ignore_ascii_case(&name))
-            .map(|(_, value)| value.as_bytes())
-            .unwrap_or_default();
-        hash_field(&mut hasher, value);
+            .map(|(_, value)| value.as_bytes());
+        // HTTP Vary distinguishes an absent field from a present empty value.
+        // Encode presence separately so those two request variants cannot alias.
+        hasher.update(&[u8::from(value.is_some())]);
+        hash_field(&mut hasher, value.unwrap_or_default());
     }
     *hasher.finalize().as_bytes()
 }
@@ -1659,6 +1661,18 @@ mod tests {
         };
         input.dpr_milli = 1500;
         assert_ne!(first, PartitionedCacheKey::new(&input));
+    }
+
+    #[test]
+    fn vary_digest_distinguishes_absent_headers_from_present_empty_values() {
+        let absent = BTreeMap::new();
+        let mut present_empty = BTreeMap::new();
+        present_empty.insert("accept-language".to_owned(), String::new());
+
+        assert_ne!(
+            digest_vary_headers(Some("Accept-Language"), &absent),
+            digest_vary_headers(Some("accept-language"), &present_empty),
+        );
     }
 
     #[test]
