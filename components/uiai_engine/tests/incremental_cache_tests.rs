@@ -245,6 +245,26 @@ fn at09_fresh_hit_swr_and_304_keep_the_same_immutable_blob() {
 }
 
 #[test]
+fn navigation_invalidation_removes_the_old_page_entry() {
+    let directory = tempfile::tempdir().unwrap();
+    let cache = IncrementalDiskCache::open(directory.path(), TtlPolicy::default()).unwrap();
+    let key = key("https://top-a.example");
+    let now = UNIX_EPOCH + Duration::from_secs(15_000);
+    cache.store(&key, &sgbin(), default_options(), now).unwrap();
+
+    assert!(matches!(
+        cache.lookup(&key, CacheRecordKind::Page, now).unwrap(),
+        CacheLookupResult::Fresh(_)
+    ));
+    assert!(cache.remove(&key, CacheRecordKind::Page).unwrap());
+    assert!(matches!(
+        cache.lookup(&key, CacheRecordKind::Page, now).unwrap(),
+        CacheLookupResult::Miss
+    ));
+    assert!(!cache.remove(&key, CacheRecordKind::Page).unwrap());
+}
+
+#[test]
 fn at10_one_changed_article_reuses_stylesheet_and_nineteen_chunks() {
     let directory = tempfile::tempdir().unwrap();
     let cache = IncrementalDiskCache::open(directory.path(), TtlPolicy::default()).unwrap();
