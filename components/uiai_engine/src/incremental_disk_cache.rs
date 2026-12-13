@@ -170,6 +170,11 @@ pub fn parse_cache_control(
     policy: TtlPolicy,
 ) -> (CacheControlDirectives, EffectiveTtl) {
     let mut directives = CacheControlDirectives::default();
+    let mut saw_max_age = false;
+    let mut invalid_max_age = false;
+    let mut saw_swr = false;
+    let mut invalid_swr = false;
+
     for item in split_cache_directives(cache_control.unwrap_or_default()) {
         let (name, value) = item
             .split_once('=')
@@ -180,9 +185,29 @@ pub fn parse_cache_control(
             "no-store" => directives.no_store = true,
             "no-cache" => directives.no_cache = true,
             "must-revalidate" | "proxy-revalidate" => directives.must_revalidate = true,
-            "max-age" => directives.max_age_seconds = value.and_then(|v| v.parse().ok()),
+            "max-age" => {
+                // Duplicate or malformed freshness values must never fall back to
+                // the local default TTL. Treat the response as immediately stale.
+                if saw_max_age {
+                    invalid_max_age = true;
+                }
+                saw_max_age = true;
+                match parse_delta_seconds(value) {
+                    Some(seconds) => directives.max_age_seconds = Some(seconds),
+                    None => invalid_max_age = true,
+                }
+            },
             "stale-while-revalidate" => {
-                directives.stale_while_revalidate_seconds = value.and_then(|v| v.parse().ok())
+                // An invalid or ambiguous SWR extension disables stale serving,
+                // while leaving a valid max-age usable.
+                if saw_swr {
+                    invalid_swr = true;
+                }
+                saw_swr = true;
+                match parse_delta_seconds(value) {
+                    Some(seconds) => directives.stale_while_revalidate_seconds = Some(seconds),
+                    None => invalid_swr = true,
+                }
             },
             _ => {},
         }
@@ -193,7 +218,8 @@ pub fn parse_cache_control(
         .any(|value| value.trim() == "*");
 
     let bypass = directives.no_store || directives.vary_star;
-    let soft = if directives.no_cache {
+    let requires_revalidation = directives.no_cache || directives.must_revalidate || invalid_max_age;
+    let soft = if directives.no_cache || invalid_max_age {
         Duration::ZERO
     } else {
         Duration::from_secs(
@@ -204,7 +230,7 @@ pub fn parse_cache_control(
         .min(policy.max_soft_ttl)
         .min(policy.max_retention)
     };
-    let stale = if directives.no_cache || directives.must_revalidate {
+    let stale = if directives.no_cache || directives.must_revalidate || invalid_max_age || invalid_swr {
         Duration::ZERO
     } else {
         Duration::from_secs(directives.stale_while_revalidate_seconds.unwrap_or(0))
@@ -218,12 +244,20 @@ pub fn parse_cache_control(
         directives.clone(),
         EffectiveTtl {
             bypass,
-            requires_revalidation: directives.no_cache || directives.must_revalidate,
+            requires_revalidation,
             soft_ttl: soft,
             stale_while_revalidate: stale,
             retention,
         },
     )
+}
+
+fn parse_delta_seconds(value: Option<&str>) -> Option<u64> {
+    let value = value?;
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    value.parse().ok()
 }
 
 fn split_cache_directives(value: &str) -> Vec<&str> {
@@ -1367,14 +1401,10 @@ pub fn scan_semantic_chunks(html: &str) -> Vec<SemanticChunk> {
             .map(|open| open.selector.as_str())
             .collect::<Vec<_>>()
             .join(" ");
-        let selector = format!(
-            "{}{}{}",
-            tag.name,
-            id.as_ref().map(|value| format!("#{value}")).unwrap_or_default(),
-            tag.attributes.get("class")
-                .map(|value| value.split_ascii_whitespace().map(|class| format!(".{class}")).collect::<String>())
-                .unwrap_or_default(),
-        );
+        // This is a deterministic selector-context fingerprint, not CSS text.
+        // Include every source attribute so attribute selectors and inherited
+        // selector context cannot collide merely because tag/id/class match.
+        let selector = selector_context_fingerprint(&tag.name, &tag.attributes);
         let open = OpenTag {
             name: tag.name.clone(),
             start,
@@ -1395,10 +1425,73 @@ pub fn scan_semantic_chunks(html: &str) -> Vec<SemanticChunk> {
             }
         } else {
             stack.push(open);
+            if tag.name == "plaintext" {
+                // HTML plaintext has no closing-tag state.
+                break;
+            }
+            if let Some(end_tag) = raw_text_end_tag(&tag.name) {
+                // Raw-text and RCDATA contents are text, even when they contain
+                // strings that look like semantic HTML tags.
+                let Some(end_tag_start) = find_raw_text_closing_tag(html, cursor, end_tag) else {
+                    break;
+                };
+                cursor = end_tag_start;
+            }
         }
     }
     chunks.sort_by_key(|chunk| (chunk.byte_start, std::cmp::Reverse(chunk.byte_end)));
     chunks
+}
+
+fn selector_context_fingerprint(
+    tag_name: &str,
+    attributes: &BTreeMap<String, String>,
+) -> String {
+    fn push_field(output: &mut String, marker: char, value: &str) {
+        output.push(marker);
+        output.push_str(&value.len().to_string());
+        output.push(':');
+        output.push_str(value);
+    }
+
+    let mut output = String::new();
+    push_field(&mut output, 'T', tag_name);
+    for (name, value) in attributes {
+        push_field(&mut output, 'A', name);
+        push_field(&mut output, 'V', value);
+    }
+    output
+}
+
+fn raw_text_end_tag(name: &str) -> Option<&'static [u8]> {
+    match name {
+        "script" => Some(b"</script"),
+        "style" => Some(b"</style"),
+        "textarea" => Some(b"</textarea"),
+        "title" => Some(b"</title"),
+        "xmp" => Some(b"</xmp"),
+        "iframe" => Some(b"</iframe"),
+        "noembed" => Some(b"</noembed"),
+        "noframes" => Some(b"</noframes"),
+        "noscript" => Some(b"</noscript"),
+        _ => None,
+    }
+}
+
+fn find_raw_text_closing_tag(input: &str, start: usize, end_tag: &[u8]) -> Option<usize> {
+    let bytes = input.as_bytes();
+    let haystack = bytes.get(start..)?;
+    haystack
+        .windows(end_tag.len())
+        .enumerate()
+        .find_map(|(offset, candidate)| {
+            if !candidate.eq_ignore_ascii_case(end_tag) {
+                return None;
+            }
+            let after = bytes.get(start + offset + end_tag.len()).copied()?;
+            (after == b'>' || after == b'/' || after.is_ascii_whitespace())
+                .then_some(start + offset)
+        })
 }
 
 struct ParsedTag {
@@ -1478,7 +1571,11 @@ fn parse_tag(input: &str, start: usize) -> Option<ParsedTag> {
                 attr_cursor = (attr_cursor + 1).min(end);
             } else {
                 let value_start = attr_cursor;
-                while attr_cursor < end && !bytes[attr_cursor].is_ascii_whitespace() && bytes[attr_cursor] != b'>' {
+                while attr_cursor < end
+                    && !bytes[attr_cursor].is_ascii_whitespace()
+                    && bytes[attr_cursor] != b'>'
+                    && !(bytes[attr_cursor] == b'/' && bytes.get(attr_cursor + 1) == Some(&b'>'))
+                {
                     attr_cursor += 1;
                 }
                 value = input[value_start..attr_cursor].to_owned();
@@ -1593,6 +1690,78 @@ mod tests {
         assert_eq!(sections[0].raw_html(html), "<section id='outer'><section id='inner'>x</section>y</section>");
         assert_eq!(sections[1].raw_html(html), "<section id='inner'>x</section>");
         assert!(chunks.iter().any(|chunk| chunk.tag == "main"));
+    }
+
+    #[test]
+    fn malformed_or_duplicated_max_age_is_never_treated_as_fresh() {
+        let policy = TtlPolicy::default();
+
+        let (_, malformed) = parse_cache_control(Some("max-age=not-a-number"), None, policy);
+        assert_eq!(malformed.soft_ttl, Duration::ZERO);
+        assert!(malformed.requires_revalidation);
+
+        let (_, duplicate) = parse_cache_control(Some("max-age=30, max-age=60"), None, policy);
+        assert_eq!(duplicate.soft_ttl, Duration::ZERO);
+        assert!(duplicate.requires_revalidation);
+
+        let (_, malformed_swr) = parse_cache_control(
+            Some("max-age=30, stale-while-revalidate=invalid"),
+            None,
+            policy,
+        );
+        assert_eq!(malformed_swr.soft_ttl, Duration::from_secs(30));
+        assert_eq!(malformed_swr.stale_while_revalidate, Duration::ZERO);
+        assert!(!malformed_swr.requires_revalidation);
+    }
+
+    #[test]
+    fn scanner_ignores_markup_like_text_inside_raw_text_elements() {
+        let html = concat!(
+            "<main>",
+            "<script>const template = '<article id=\\\"fake\\\">no</article>';</script>",
+            "<style>.x::after { content: '<section id=\\\"fake-style\\\">'; }</style>",
+            "<textarea><article id=\\\"fake-textarea\\\">no</article></textarea>",
+            "<article id='real'>yes</article>",
+            "</main>",
+        );
+        let chunks = scan_semantic_chunks(html);
+
+        assert!(chunks.iter().any(|chunk| chunk.id.as_deref() == Some("real")));
+        assert!(!chunks.iter().any(|chunk| chunk.id.as_deref() == Some("fake")));
+        assert!(!chunks.iter().any(|chunk| chunk.id.as_deref() == Some("fake-style")));
+        assert!(!chunks.iter().any(|chunk| chunk.id.as_deref() == Some("fake-textarea")));
+    }
+
+    #[test]
+    fn scanner_fingerprints_all_ancestor_attributes() {
+        let first = "<body data-theme='light'><main><article id='story'>same</article></main></body>";
+        let second = "<body data-theme='dark'><main><article id='story'>same</article></main></body>";
+        let first_chunk = scan_semantic_chunks(first)
+            .into_iter()
+            .find(|chunk| chunk.tag == "article")
+            .unwrap();
+        let second_chunk = scan_semantic_chunks(second)
+            .into_iter()
+            .find(|chunk| chunk.tag == "article")
+            .unwrap();
+
+        assert_ne!(first_chunk.ancestor_selector_chain, second_chunk.ancestor_selector_chain);
+        assert_ne!(
+            first_chunk.subtree_key(CONVERTER_VERSION, &[1; 32], &[2; 32], first),
+            second_chunk.subtree_key(CONVERTER_VERSION, &[1; 32], &[2; 32], second),
+        );
+    }
+
+    #[test]
+    fn scanner_preserves_unquoted_self_closing_attribute_boundaries() {
+        let html = "<main><div id=card class=selected/><article id='real'>yes</article></main>";
+        let chunks = scan_semantic_chunks(html);
+        let card = chunks
+            .iter()
+            .find(|chunk| chunk.id.as_deref() == Some("card"))
+            .unwrap();
+
+        assert_eq!(card.raw_html(html), "<div id=card class=selected/>");
     }
 
     #[test]
