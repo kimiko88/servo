@@ -692,6 +692,27 @@ impl IncrementalDiskCache {
         Ok(true)
     }
 
+    /// Remove one page or SPA snapshot and release its artifact references.
+    /// Used when a newer network response is explicitly non-cacheable or changes
+    /// representation, so an older SGBIN entry cannot be selected again.
+    pub fn remove(
+        &self,
+        key: &PartitionedCacheKey,
+        kind: CacheRecordKind,
+    ) -> Result<bool, CacheError> {
+        let mut index = self.lock_index()?;
+        let mut next = index.clone();
+        let Some(entry) = next.entries_mut(kind).remove(key.as_str()) else {
+            return Ok(false);
+        };
+        self.decrement_artifacts(&mut next, &entry)?;
+        self.persist_index(&next)?;
+        *index = next;
+        drop(index);
+        self.collect_orphans()?;
+        Ok(true)
+    }
+
     /// Atomically replace one page after a 200 response. Content-addressed CSS
     /// and semantic chunks shared with the old generation are retained.
     pub fn commit_incremental_update(
