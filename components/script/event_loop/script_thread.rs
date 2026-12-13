@@ -4707,16 +4707,7 @@ impl ScriptThread {
         };
 
         let preserved_origin_and_cookie_url = || -> Option<(MutableOrigin, ServoUrl)> {
-            // When loading `about:blank`, `about:srcdoc` and `javascript:`
-            // URLs, the specification says that the origin should be aliased
-            // from the creator origin. This means that changes to the creator
-            // origin via things like `document.domain` are reflected in the
-            // child Document. This code attempts to look up the creator
-            // Document and alias the origin for these type of pages.
-            //
-            // TODO: This should be eliminated by not having these types of pages
-            // use the parser at at all.
-            // In line with other browsers, we inherit the URL for cookies aswell.
+            // When loading about:blank/about:srcdoc/javascript, inherit the creator origin.
             let creator_pipeline_id = incomplete.load_data.creator_pipeline_id?;
             let creator = ScriptThread::find_document(creator_pipeline_id)?;
             Some((creator.origin().clone(), creator.cookie_url()))
@@ -4736,6 +4727,166 @@ impl ScriptThread {
             return;
         }
 
+        let mut request_builder = incomplete.request_builder();
+        let mut navigation_cache_state = None;
+
+        if let Some((key, request_header_names)) =
+            build_uiai_navigation_cache_key(&incomplete, &request_builder)
+        {
+            let key = key.as_str().to_owned();
+            let request_url = incomplete.load_data.url
+                .as_str()
+                .split('#')
+                .next()
+                .unwrap_or(incomplete.load_data.url.as_str())
+                .to_owned();
+            let lookup = self.resource_threads.lookup_uiai_cache(
+                &key,
+                UiAiCacheRecordKind::Page,
+                SystemTime::now(),
+            );
+
+            match lookup {
+                Some(entry) => {
+                    let mapped = crate::uiai_bindings::open_verified_mmap_scene(
+                        std::path::Path::new(&entry.file_path),
+                        entry.checksum,
+                    );
+                    match mapped {
+                        Ok(Some(view)) => match entry.state {
+                            UiAiCacheState::Fresh => {
+                                let webview_id = incomplete.webview_id();
+                                let _ = self.senders.pipeline_to_constellation_sender.send((
+                                    webview_id,
+                                    incomplete.pipeline_id,
+                                    ScriptToConstellationMessage::SetFinalUrl(
+                                        incomplete.load_data.url.clone(),
+                                    ),
+                                ));
+                                let _ = self.senders.pipeline_to_constellation_sender.send((
+                                    webview_id,
+                                    incomplete.pipeline_id,
+                                    ScriptToConstellationMessage::UiAiSetPipelineMode(
+                                        incomplete.pipeline_id,
+                                        UiAiPipelineMode::SgbinFastPath,
+                                    ),
+                                ));
+                                if self.render_ui_ai_scene(
+                                    &incomplete,
+                                    view,
+                                    Epoch(1),
+                                    true,
+                                    true,
+                                ) {
+                                    // A verified Fresh entry is a complete navigation
+                                    // response. No ParserContext or network request is needed.
+                                    return;
+                                }
+                                // A render-side capability failure is a cache miss, not
+                                // permission to abort or silently change the document type.
+                                navigation_cache_state = Some(UiAiNavigationCacheState {
+                                    key,
+                                    request_url,
+                                    request_header_names,
+                                    entry: None,
+                                    rendered: false,
+                                    epoch: 1,
+                                });
+                            },
+                            UiAiCacheState::StaleWhileRevalidate => {
+                                let webview_id = incomplete.webview_id();
+                                let rendered = {
+                                    let _ = self.senders.pipeline_to_constellation_sender.send((
+                                        webview_id,
+                                        incomplete.pipeline_id,
+                                        ScriptToConstellationMessage::SetFinalUrl(
+                                            incomplete.load_data.url.clone(),
+                                        ),
+                                    ));
+                                    let _ = self.senders.pipeline_to_constellation_sender.send((
+                                        webview_id,
+                                        incomplete.pipeline_id,
+                                        ScriptToConstellationMessage::UiAiSetPipelineMode(
+                                            incomplete.pipeline_id,
+                                            UiAiPipelineMode::SgbinFastPath,
+                                        ),
+                                    ));
+                                    self.render_ui_ai_scene(
+                                        &incomplete,
+                                        view,
+                                        Epoch(1),
+                                        true,
+                                        true,
+                                    )
+                                };
+                                if rendered {
+                                    add_ui_ai_conditional_headers(&mut request_builder, &entry);
+                                    request_builder.cache_mode = CacheMode::NoStore;
+                                    navigation_cache_state = Some(UiAiNavigationCacheState {
+                                        key,
+                                        request_url,
+                                        request_header_names,
+                                        entry: Some(entry),
+                                        rendered: true,
+                                        epoch: 1,
+                                    });
+                                } else {
+                                    navigation_cache_state = Some(UiAiNavigationCacheState {
+                                        key,
+                                        request_url,
+                                        request_header_names,
+                                        entry: None,
+                                        rendered: false,
+                                        epoch: 1,
+                                    });
+                                }
+                            },
+                            UiAiCacheState::MustRevalidate => {
+                                add_ui_ai_conditional_headers(&mut request_builder, &entry);
+                                request_builder.cache_mode = CacheMode::NoStore;
+                                navigation_cache_state = Some(UiAiNavigationCacheState {
+                                    key,
+                                    request_url,
+                                    request_header_names,
+                                    entry: Some(entry),
+                                    rendered: false,
+                                    epoch: 1,
+                                });
+                            },
+                        },
+                        Ok(None) | Err(_) => {
+                            // A missing, checksum-mismatched or malformed mapping is
+                            // never exposed to the renderer. Retry from the network.
+                            navigation_cache_state = Some(UiAiNavigationCacheState {
+                                key,
+                                request_url,
+                                request_header_names,
+                                entry: None,
+                                rendered: false,
+                                epoch: 1,
+                            });
+                        },
+                    }
+                },
+                None => {
+                    navigation_cache_state = Some(UiAiNavigationCacheState {
+                        key,
+                        request_url,
+                        request_header_names,
+                        entry: None,
+                        rendered: false,
+                        epoch: 1,
+                    });
+                },
+            }
+        }
+
+        if let Some(state) = navigation_cache_state {
+            self.uiai_navigation_cache
+                .borrow_mut()
+                .insert(incomplete.pipeline_id, state);
+        }
+
         let source_origin = origin_from_snapshot();
         let context = ParserContext::new(
             incomplete.webview_id(),
@@ -4751,7 +4902,6 @@ impl ScriptThread {
             .borrow_mut()
             .push((incomplete.pipeline_id, context));
 
-        let request_builder = incomplete.request_builder();
         incomplete.controller = FetchController::new(
             request_builder.id,
             false,
