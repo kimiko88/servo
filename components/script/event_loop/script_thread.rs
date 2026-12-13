@@ -4797,21 +4797,6 @@ impl ScriptThread {
                         Ok(Some(view)) => match entry.state {
                             UiAiCacheState::Fresh => {
                                 let webview_id = incomplete.webview_id();
-                                let _ = self.senders.pipeline_to_constellation_sender.send((
-                                    webview_id,
-                                    incomplete.pipeline_id,
-                                    ScriptToConstellationMessage::SetFinalUrl(
-                                        incomplete.load_data.url.clone(),
-                                    ),
-                                ));
-                                let _ = self.senders.pipeline_to_constellation_sender.send((
-                                    webview_id,
-                                    incomplete.pipeline_id,
-                                    ScriptToConstellationMessage::UiAiSetPipelineMode(
-                                        incomplete.pipeline_id,
-                                        UiAiPipelineMode::SgbinFastPath,
-                                    ),
-                                ));
                                 if self.render_ui_ai_scene(
                                     &incomplete,
                                     view,
@@ -4819,6 +4804,21 @@ impl ScriptThread {
                                     true,
                                     true,
                                 ) {
+                                    let _ = self.senders.pipeline_to_constellation_sender.send((
+                                        webview_id,
+                                        incomplete.pipeline_id,
+                                        ScriptToConstellationMessage::SetFinalUrl(
+                                            incomplete.load_data.url.clone(),
+                                        ),
+                                    ));
+                                    let _ = self.senders.pipeline_to_constellation_sender.send((
+                                        webview_id,
+                                        incomplete.pipeline_id,
+                                        ScriptToConstellationMessage::UiAiSetPipelineMode(
+                                            incomplete.pipeline_id,
+                                            UiAiPipelineMode::SgbinFastPath,
+                                        ),
+                                    ));
                                     // A verified Fresh entry is a complete navigation
                                     // response. No ParserContext or network request is needed.
                                     return;
