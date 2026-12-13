@@ -3560,6 +3560,97 @@ impl ScriptThread {
             };
             pending.remove(index)
         };
+
+        // Persist only after the network response has passed the same SGBIN
+        // validator used by the renderer. The cache writer independently
+        // validates before publishing its immutable content-addressed file.
+        self.store_ui_ai_navigation_response(pipeline_id, &bytes);
+        let view = match SceneGraphView::parse_owned(bytes) {
+            Ok(view) => view,
+            Err(error) => {
+                warn!("Rejected invalid SGBIN response for {pipeline_id}: {error}");
+                self.send_ui_ai_abort(load.webview_id(), pipeline_id);
+                return;
+            },
+        };
+
+        let state = self.uiai_navigation_cache.borrow().get(&pipeline_id).cloned();
+        let (epoch, first_reflow, activate) = match state.as_ref() {
+            Some(state) if state.rendered => {
+                (Epoch(state.epoch.saturating_add(1)), false, false)
+            },
+            _ => (Epoch(1), true, true),
+        };
+        let rendered = self.render_ui_ai_scene(
+            &load,
+            view,
+            epoch,
+            first_reflow,
+            activate,
+        );
+        if !rendered {
+            // A failed refresh must not tear down a previously displayed SWR
+            // scene. send_ui_ai_abort preserves it when state.rendered is true.
+            self.send_ui_ai_abort(load.webview_id(), pipeline_id);
+        }
+        self.uiai_navigation_cache.borrow_mut().remove(&pipeline_id);
+        self.uiai_response_metadata.borrow_mut().remove(&pipeline_id);
+        self.uiai_response_bodies.borrow_mut().remove(&pipeline_id);
+    }
+
+    fn store_ui_ai_navigation_response(&self, pipeline_id: PipelineId, bytes: &[u8]) {
+        let state = self.uiai_navigation_cache.borrow().get(&pipeline_id).cloned();
+        let Some(state) = state else {
+            return;
+        };
+        let metadata = self.uiai_response_metadata.borrow().get(&pipeline_id).cloned();
+        let Some(metadata) = metadata else {
+            return;
+        };
+        if metadata.status.raw_code() != 200
+            || metadata.final_url.as_str().split('#').next().unwrap_or_default()
+                != state.request_url
+        {
+            // Redirected responses are deliberately left to the normal HTTP
+            // cache until their final-URL mapping can be represented explicitly.
+            return;
+        }
+        let (cache_control, vary, etag, last_modified) =
+            ui_ai_response_headers(Some(&metadata));
+        if !vary_is_covered(vary.as_deref(), &state.request_header_names) {
+            return;
+        }
+
+        // Explicit SGBIN responses already contain a complete scene snapshot;
+        // there is no trustworthy HTML stylesheet/article source to invent
+        // artifacts from at this boundary. Artifact-level reuse is populated
+        // by the HTML conversion pipeline when that navigation path is enabled.
+        let _ = self.resource_threads.store_uiai_cache(
+            &state.key,
+            bytes.to_vec(),
+            cache_control,
+            vary,
+            etag,
+            last_modified,
+            UiAiCacheRecordKind::Page,
+            Vec::new(),
+            Vec::new(),
+            SystemTime::now(),
+        );
+    }
+
+    /// Convert one validated snapshot into the native Paint stream. Sending a
+    /// later epoch replaces the existing display list without recreating the
+    /// WebRender pipeline or resending its initial transaction.
+    fn render_ui_ai_scene(
+        &self,
+        load: &InProgressLoad,
+        view: SceneGraphView<'static>,
+        epoch: Epoch,
+        first_reflow: bool,
+        activate: bool,
+    ) -> bool {
+        let pipeline_id = load.pipeline_id;
         let webview_id = load.webview_id();
         let final_url = load.url_list.last()
             .map(|url| url.url().clone())
@@ -3568,7 +3659,7 @@ impl ScriptThread {
         let prerequisites = self.realm_prerequisites(
             &load.webview_state,
             pipeline_id,
-            final_url.clone(),
+            final_url,
             load.parent_info.is_some(),
             load.viewport_details,
             load.user_content_manager_id,
@@ -3578,36 +3669,25 @@ impl ScriptThread {
         let viewport_size = load.viewport_details.layout_size();
         let constraints = Constraints::new(viewport_size.width, viewport_size.height);
 
-        let view = match SceneGraphView::parse_owned(bytes) {
-            Ok(view) => view,
-            Err(error) => {
-                warn!("Rejected invalid SGBIN response for {pipeline_id}: {error}");
-                self.send_ui_ai_abort(webview_id, pipeline_id);
-                return;
-            },
-        };
         let scene = HybridScene::new(view);
         let layout = compute_layout_hybrid(&scene, constraints);
         if let Some(error) = &layout.error {
             warn!("SGBIN hybrid layout failed for {pipeline_id}: {error:?}");
-            self.send_ui_ai_abort(webview_id, pipeline_id);
-            return;
+            return false;
         }
 
         let document = match scene.snapshot_document(&[], &Default::default()) {
             Ok(document) => document,
             Err(error) => {
                 warn!("Could not materialize SGBIN document for {pipeline_id}: {error:?}");
-                self.send_ui_ai_abort(webview_id, pipeline_id);
-                return;
+                return false;
             },
         };
         let stream = match emit_paint_stream(&document, &layout) {
             Ok(stream) => stream,
             Err(error) => {
                 warn!("Could not emit SGBIN PaintOps for {pipeline_id}: {error}");
-                self.send_ui_ai_abort(webview_id, pipeline_id);
-                return;
+                return false;
             },
         };
 
@@ -3622,8 +3702,7 @@ impl ScriptThread {
                 painter_id,
             ) else {
                 warn!("No Servo font could shape SGBIN text run {resource_index} for {pipeline_id}");
-                self.send_ui_ai_abort(webview_id, pipeline_id);
-                return;
+                return false;
             };
             shaped_text.push(UiAiShapedTextRun {
                 resource_index: resource_index as u32,
@@ -3636,8 +3715,7 @@ impl ScriptThread {
             warn!(
                 "SGBIN pipeline {pipeline_id} contains image/path resources that are not yet resolved by the UIAI image-cache bridge"
             );
-            self.send_ui_ai_abort(webview_id, pipeline_id);
-            return;
+            return false;
         }
 
         let absolute = uiai_engine::absolute_layout_boxes(&layout);
@@ -3648,28 +3726,110 @@ impl ScriptThread {
             LayoutSize::new(content_width.max(1.0), content_height.max(1.0)),
         );
 
-        // The Paint thread creates the WebRender Painter/document on this
-        // message. FIFO delivery guarantees it exists before the UIAI stream.
-        self.paint_api
-            .send_initial_transaction(webview_id, pipeline_id.into());
+        if first_reflow {
+            // The Paint thread creates the WebRender Painter/document on this
+            // message. FIFO delivery guarantees it exists before the first stream.
+            self.paint_api
+                .send_initial_transaction(webview_id, pipeline_id.into());
+        }
         self.paint_api.send_ui_ai_paint_stream(UiAiPaintStream {
             webview_id,
             pipeline_id,
-            epoch: Epoch(1),
+            epoch,
             viewport_details: load.viewport_details,
             content_rect,
             stream,
             shaped_text,
             image_keys: Vec::<UiAiResolvedImageKey>::new(),
             dynamic_values: UiAiDynamicValues::default(),
-            first_reflow: true,
+            first_reflow,
         });
 
-        let _ = self.senders.pipeline_to_constellation_sender.send((
-            webview_id,
-            pipeline_id,
-            ScriptToConstellationMessage::ActivateDocument,
-        ));
+        if activate {
+            let _ = self.senders.pipeline_to_constellation_sender.send((
+                webview_id,
+                pipeline_id,
+                ScriptToConstellationMessage::ActivateDocument,
+            ));
+        }
+        true
+    }
+
+    fn finish_ui_ai_cache_304(
+        &self,
+        load: InProgressLoad,
+        metadata: Option<&Metadata>,
+        state: UiAiNavigationCacheState,
+    ) {
+        let pipeline_id = load.pipeline_id;
+        let webview_id = load.webview_id();
+        let (cache_control, vary, etag, last_modified) =
+            ui_ai_response_headers(metadata);
+        let vary_supported = vary_is_covered(vary.as_deref(), &state.request_header_names);
+        let revalidation_vary = if vary_supported {
+            vary.clone()
+        } else {
+            Some("*".to_owned())
+        };
+        let refreshed = self.resource_threads.revalidate_uiai_cache_304(
+            &state.key,
+            UiAiCacheRecordKind::Page,
+            cache_control.clone(),
+            revalidation_vary,
+            etag,
+            last_modified,
+            SystemTime::now(),
+        );
+        let no_store = cache_control.as_deref().is_some_and(|value| {
+            value.split(',').any(|directive| directive.trim().eq_ignore_ascii_case("no-store"))
+        });
+
+        if !state.rendered {
+            if refreshed && vary_supported && !no_store {
+                let Some(entry) = state.entry.as_ref() else {
+                    self.send_ui_ai_abort(webview_id, pipeline_id);
+                    return;
+                };
+                match crate::uiai_bindings::open_verified_mmap_scene(
+                    std::path::Path::new(&entry.file_path),
+                    entry.checksum,
+                ) {
+                    Ok(Some(view)) => {
+                        if let Some(metadata) = metadata {
+                            let _ = self.senders.pipeline_to_constellation_sender.send((
+                                webview_id,
+                                pipeline_id,
+                                ScriptToConstellationMessage::SetFinalUrl(metadata.final_url.clone()),
+                            ));
+                        }
+                        let _ = self.senders.pipeline_to_constellation_sender.send((
+                            webview_id,
+                            pipeline_id,
+                            ScriptToConstellationMessage::UiAiSetPipelineMode(
+                                pipeline_id,
+                                UiAiPipelineMode::SgbinFastPath,
+                            ),
+                        ));
+                        if !self.render_ui_ai_scene(
+                            &load,
+                            view,
+                            Epoch(state.epoch.max(1)),
+                            true,
+                            true,
+                        ) {
+                            self.send_ui_ai_abort(webview_id, pipeline_id);
+                        }
+                    },
+                    Ok(None) | Err(_) => self.send_ui_ai_abort(webview_id, pipeline_id),
+                }
+            } else {
+                self.send_ui_ai_abort(webview_id, pipeline_id);
+            }
+        }
+
+        self.uiai_navigation_cache.borrow_mut().remove(&pipeline_id);
+        self.uiai_response_metadata.borrow_mut().remove(&pipeline_id);
+        self.uiai_response_bodies.borrow_mut().remove(&pipeline_id);
     }
 
     /// Abort a failed response that was collected by the explicit UIAI body path.
