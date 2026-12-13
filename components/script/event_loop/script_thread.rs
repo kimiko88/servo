@@ -337,6 +337,20 @@ fn build_uiai_navigation_cache_key(
     ))
 }
 
+
+fn add_ui_ai_conditional_headers(request: &mut RequestBuilder, entry: &UiAiCacheLookup) {
+    if let Some(etag) = entry.etag.as_deref()
+        && let Ok(value) = etag.parse::<HeaderValue>()
+    {
+        request.headers.insert(IF_NONE_MATCH, value);
+    }
+    if let Some(last_modified) = entry.last_modified.as_deref()
+        && let Ok(value) = last_modified.parse::<HeaderValue>()
+    {
+        request.headers.insert(IF_MODIFIED_SINCE, value);
+    }
+}
+
 fn ui_ai_response_headers(metadata: Option<&Metadata>) -> (Option<String>, Option<String>, Option<String>, Option<String>) {
     let headers = metadata.and_then(|metadata| metadata.headers.as_deref());
     let read = |name| headers
@@ -3468,6 +3482,19 @@ impl ScriptThread {
             unreachable!("Pipeline shouldn't have finished loading.");
         };
 
+        if metadata.is_some_and(|metadata| metadata.status.raw_code() == 304)
+            && let Some(state) = self
+                .uiai_navigation_cache
+                .borrow()
+                .get(&pipeline_id)
+                .cloned()
+            && state.entry.is_some()
+        {
+            let load = self.incomplete_loads.borrow_mut().remove(idx);
+            self.finish_ui_ai_cache_304(load, metadata, state);
+            return None;
+        }
+
         // https://html.spec.whatwg.org/multipage/#process-a-navigate-response
         // 2. If response's status is 204 or 205, then abort these steps.
         //
@@ -3513,6 +3540,9 @@ impl ScriptThread {
         if explicit_uiai_mime {
             let load = self.incomplete_loads.borrow_mut().remove(idx);
             if let Some(metadata) = metadata {
+                self.uiai_response_metadata
+                    .borrow_mut()
+                    .insert(pipeline_id, metadata.clone());
                 let _ = self.senders.pipeline_to_constellation_sender.send((
                     webview_id,
                     pipeline_id,
@@ -3531,6 +3561,8 @@ impl ScriptThread {
             return None;
         }
 
+        self.uiai_navigation_cache.borrow_mut().remove(&pipeline_id);
+        self.uiai_response_metadata.borrow_mut().remove(&pipeline_id);
         let load = self.incomplete_loads.borrow_mut().remove(idx);
         metadata.map(|meta| self.load(cx, meta, load, origin, inherited_cookie_url))
     }
@@ -3838,15 +3870,24 @@ impl ScriptThread {
     }
 
     fn send_ui_ai_abort(&self, webview_id: WebViewId, pipeline_id: PipelineId) {
+        let keep_cached_scene = self
+            .uiai_navigation_cache
+            .borrow()
+            .get(&pipeline_id)
+            .is_some_and(|state| state.rendered);
         self.uiai_pending_loads
             .borrow_mut()
             .retain(|load| load.pipeline_id != pipeline_id);
         self.uiai_response_bodies.borrow_mut().remove(&pipeline_id);
-        let _ = self.senders.pipeline_to_constellation_sender.send((
-            webview_id,
-            pipeline_id,
-            ScriptToConstellationMessage::AbortLoadUrl,
-        ));
+        self.uiai_response_metadata.borrow_mut().remove(&pipeline_id);
+        self.uiai_navigation_cache.borrow_mut().remove(&pipeline_id);
+        if !keep_cached_scene {
+            let _ = self.senders.pipeline_to_constellation_sender.send((
+                webview_id,
+                pipeline_id,
+                ScriptToConstellationMessage::AbortLoadUrl,
+            ));
+        }
     }
 
     /// Handles a request for the window title.
