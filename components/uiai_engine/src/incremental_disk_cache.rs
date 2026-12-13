@@ -22,9 +22,7 @@ use serde::{Deserialize, Serialize};
 use crate::sgbin::{SceneGraphView, SgbinError};
 use crate::shared_bridge::{HandleInterner, LegacyIdMap};
 use crate::StylesheetIndex;
-use crate::{
-    NodeKind, PropertyValue, ResolvedDocument, SceneNode,
-};
+use crate::{PropertyValue, ResolvedDocument, SceneNode};
 
 const INDEX_VERSION: u32 = 1;
 const INDEX_FILE: &str = "index.json";
@@ -512,6 +510,24 @@ impl IncrementalDiskCache {
             return Ok(CacheLookupResult::Miss);
         }
 
+        let is_fresh = !entry.no_cache && now_ms < entry.soft_expires_unix_ms;
+        let is_stale_while_revalidate =
+            !entry.no_cache && now_ms < entry.hard_expires_unix_ms;
+
+        // Remove expired metadata before moving the HTTP validators into CacheHit.
+        // This keeps the complete entry available for artifact ref-count updates.
+        if !is_fresh
+            && !is_stale_while_revalidate
+            && now_ms >= entry.retention_expires_unix_ms
+        {
+            index.entries_mut(kind).remove(key.as_str());
+            self.decrement_artifacts(&mut index, &entry)?;
+            self.persist_index(&index)?;
+            drop(index);
+            self.collect_orphans()?;
+            return Ok(CacheLookupResult::Miss);
+        }
+
         index.access_clock = index.access_clock.saturating_add(1);
         let access_clock = index.access_clock;
         if let Some(entry) = index.entries_mut(kind).get_mut(key.as_str()) {
@@ -530,19 +546,12 @@ impl IncrementalDiskCache {
         };
         self.persist_index(&index)?;
 
-        if !entry.no_cache && now_ms < entry.soft_expires_unix_ms {
+        if is_fresh {
             Ok(CacheLookupResult::Fresh(hit))
-        } else if !entry.no_cache && now_ms < entry.hard_expires_unix_ms {
+        } else if is_stale_while_revalidate {
             Ok(CacheLookupResult::StaleWhileRevalidate(hit))
-        } else if now_ms < entry.retention_expires_unix_ms {
-            Ok(CacheLookupResult::MustRevalidate(hit))
         } else {
-            index.entries_mut(kind).remove(key.as_str());
-            self.decrement_artifacts(&mut index, &entry)?;
-            self.persist_index(&index)?;
-            drop(index);
-            self.collect_orphans()?;
-            Ok(CacheLookupResult::Miss)
+            Ok(CacheLookupResult::MustRevalidate(hit))
         }
     }
 
@@ -1624,7 +1633,7 @@ fn is_void_tag(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Property, SceneNode};
+    use crate::{NodeKind, Property, SceneNode};
 
     fn test_key(site: &str) -> PartitionedCacheKey {
         PartitionedCacheKey::new(&PartitionKeyInput {
