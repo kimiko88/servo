@@ -3827,28 +3827,18 @@ impl ScriptThread {
                     entry.checksum,
                 ) {
                     Ok(Some(view)) => {
-                        if let Some(metadata) = metadata {
-                            let _ = self.senders.pipeline_to_constellation_sender.send((
-                                webview_id,
-                                pipeline_id,
-                                ScriptToConstellationMessage::SetFinalUrl(metadata.final_url.clone()),
-                            ));
-                        }
-                        let _ = self.senders.pipeline_to_constellation_sender.send((
-                            webview_id,
-                            pipeline_id,
-                            ScriptToConstellationMessage::UiAiSetPipelineMode(
-                                pipeline_id,
-                                UiAiPipelineMode::SgbinFastPath,
-                            ),
-                        ));
-                        if !self.render_ui_ai_scene(
+                        let final_url = metadata
+                            .map(|metadata| metadata.final_url.clone())
+                            .unwrap_or_else(|| load.load_data.url.clone());
+                        if self.render_ui_ai_scene(
                             &load,
                             view,
                             Epoch(state.epoch.max(1)),
                             true,
-                            true,
+                            false,
                         ) {
+                            self.activate_cached_ui_ai_navigation(&load, final_url);
+                        } else {
                             self.send_ui_ai_abort(webview_id, pipeline_id);
                         }
                     },
@@ -3862,6 +3852,33 @@ impl ScriptThread {
         self.uiai_navigation_cache.borrow_mut().remove(&pipeline_id);
         self.uiai_response_metadata.borrow_mut().remove(&pipeline_id);
         self.uiai_response_bodies.borrow_mut().remove(&pipeline_id);
+    }
+
+    fn activate_cached_ui_ai_navigation(
+        &self,
+        load: &InProgressLoad,
+        final_url: ServoUrl,
+    ) {
+        let webview_id = load.webview_id();
+        let pipeline_id = load.pipeline_id;
+        let _ = self.senders.pipeline_to_constellation_sender.send((
+            webview_id,
+            pipeline_id,
+            ScriptToConstellationMessage::SetFinalUrl(final_url),
+        ));
+        let _ = self.senders.pipeline_to_constellation_sender.send((
+            webview_id,
+            pipeline_id,
+            ScriptToConstellationMessage::UiAiSetPipelineMode(
+                pipeline_id,
+                UiAiPipelineMode::SgbinFastPath,
+            ),
+        ));
+        let _ = self.senders.pipeline_to_constellation_sender.send((
+            webview_id,
+            pipeline_id,
+            ScriptToConstellationMessage::ActivateDocument,
+        ));
     }
 
     /// Abort a failed response that was collected by the explicit UIAI body path.
@@ -4802,23 +4819,12 @@ impl ScriptThread {
                                     view,
                                     Epoch(1),
                                     true,
-                                    true,
+                                    false,
                                 ) {
-                                    let _ = self.senders.pipeline_to_constellation_sender.send((
-                                        webview_id,
-                                        incomplete.pipeline_id,
-                                        ScriptToConstellationMessage::SetFinalUrl(
-                                            incomplete.load_data.url.clone(),
-                                        ),
-                                    ));
-                                    let _ = self.senders.pipeline_to_constellation_sender.send((
-                                        webview_id,
-                                        incomplete.pipeline_id,
-                                        ScriptToConstellationMessage::UiAiSetPipelineMode(
-                                            incomplete.pipeline_id,
-                                            UiAiPipelineMode::SgbinFastPath,
-                                        ),
-                                    ));
+                                    self.activate_cached_ui_ai_navigation(
+                                        &incomplete,
+                                        incomplete.load_data.url.clone(),
+                                    );
                                     // A verified Fresh entry is a complete navigation
                                     // response. No ParserContext or network request is needed.
                                     return;
@@ -4841,24 +4847,13 @@ impl ScriptThread {
                                     view,
                                     Epoch(1),
                                     true,
-                                    true,
+                                    false,
                                 );
                                 if rendered {
-                                    let _ = self.senders.pipeline_to_constellation_sender.send((
-                                        webview_id,
-                                        incomplete.pipeline_id,
-                                        ScriptToConstellationMessage::SetFinalUrl(
-                                            incomplete.load_data.url.clone(),
-                                        ),
-                                    ));
-                                    let _ = self.senders.pipeline_to_constellation_sender.send((
-                                        webview_id,
-                                        incomplete.pipeline_id,
-                                        ScriptToConstellationMessage::UiAiSetPipelineMode(
-                                            incomplete.pipeline_id,
-                                            UiAiPipelineMode::SgbinFastPath,
-                                        ),
-                                    ));
+                                    self.activate_cached_ui_ai_navigation(
+                                        &incomplete,
+                                        incomplete.load_data.url.clone(),
+                                    );
                                     add_ui_ai_conditional_headers(&mut request_builder, &entry);
                                     request_builder.cache_mode = CacheMode::NoStore;
                                     navigation_cache_state = Some(UiAiNavigationCacheState {
