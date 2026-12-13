@@ -491,6 +491,13 @@ impl SharedBridge {
     }
 }
 
+/// Semantic name for the fixed-capacity UIAI shared-memory arena.
+///
+/// This is the existing bridge allocation itself: it owns the stable backing
+/// arrays used for layout boxes, mutation commands, signal samples and UTF-8
+/// transfer bytes. It is an alias, not a second allocation or simulated store.
+pub type SharedMemoryArena = SharedBridge;
+
 /// Stable ring buffer failures.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RingError {
