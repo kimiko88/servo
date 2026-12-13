@@ -3634,8 +3634,15 @@ impl ScriptThread {
             activate,
         );
         if !rendered {
-            // A failed refresh must not tear down a previously displayed SWR
-            // scene. send_ui_ai_abort preserves it when state.rendered is true.
+            // A structurally valid but unsupported scene must not be retried
+            // from disk on every later navigation. Keep an already rendered
+            // SWR scene visible while evicting the unrenderable replacement.
+            if let Some(state) = state.as_ref() {
+                let _ = self.resource_threads.remove_uiai_cache_entry(
+                    &state.key,
+                    UiAiCacheRecordKind::Page,
+                );
+            }
             self.send_ui_ai_abort(load.webview_id(), pipeline_id);
         }
         self.uiai_navigation_cache.borrow_mut().remove(&pipeline_id);
@@ -3871,10 +3878,20 @@ impl ScriptThread {
                         ) {
                             self.activate_cached_ui_ai_navigation(&load, final_url);
                         } else {
+                            let _ = self.resource_threads.remove_uiai_cache_entry(
+                                &state.key,
+                                UiAiCacheRecordKind::Page,
+                            );
                             self.send_ui_ai_abort(webview_id, pipeline_id);
                         }
                     },
-                    Ok(None) | Err(_) => self.send_ui_ai_abort(webview_id, pipeline_id),
+                    Ok(None) | Err(_) => {
+                        let _ = self.resource_threads.remove_uiai_cache_entry(
+                            &state.key,
+                            UiAiCacheRecordKind::Page,
+                        );
+                        self.send_ui_ai_abort(webview_id, pipeline_id);
+                    },
                 }
             } else {
                 self.send_ui_ai_abort(webview_id, pipeline_id);
@@ -4863,6 +4880,10 @@ impl ScriptThread {
                                 }
                                 // A render-side capability failure is a cache miss, not
                                 // permission to abort or silently change the document type.
+                                let _ = self.resource_threads.remove_uiai_cache_entry(
+                                    &key,
+                                    UiAiCacheRecordKind::Page,
+                                );
                                 navigation_cache_state = Some(UiAiNavigationCacheState {
                                     key,
                                     request_url,
@@ -4897,6 +4918,10 @@ impl ScriptThread {
                                         epoch: 1,
                                     });
                                 } else {
+                                    let _ = self.resource_threads.remove_uiai_cache_entry(
+                                        &key,
+                                        UiAiCacheRecordKind::Page,
+                                    );
                                     navigation_cache_state = Some(UiAiNavigationCacheState {
                                         key,
                                         request_url,
@@ -4922,7 +4947,12 @@ impl ScriptThread {
                         },
                         Ok(None) | Err(_) => {
                             // A missing, checksum-mismatched or malformed mapping is
-                            // never exposed to the renderer. Retry from the network.
+                            // never exposed to the renderer. Remove the broken entry
+                            // and retry from the network.
+                            let _ = self.resource_threads.remove_uiai_cache_entry(
+                                &key,
+                                UiAiCacheRecordKind::Page,
+                            );
                             navigation_cache_state = Some(UiAiNavigationCacheState {
                                 key,
                                 request_url,
