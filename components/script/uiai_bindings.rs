@@ -35,6 +35,45 @@ use uiai_engine::{
     SharedBridge, SceneGraphView,
 };
 
+
+/// Open a cache snapshot only after checking its content digest and SGBIN structure.
+/// The returned view owns the immutable mapping; no borrowed file handle escapes.
+pub(crate) fn open_verified_mmap_scene(
+    path: &Path,
+    expected_checksum: [u8; 32],
+) -> Result<Option<SceneGraphView<'static>>, String> {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    let length = file.metadata().map_err(|error| error.to_string())?.len();
+    let Ok(length) = usize::try_from(length) else {
+        return Ok(None);
+    };
+    if length < uiai_engine::sgbin::HEADER_BYTES {
+        return Ok(None);
+    }
+
+    // SAFETY: UIAI cache blobs are immutable, content-addressed files published
+    // by atomic rename. The cache writer never modifies a published inode.
+    let mapping = match unsafe { MmapOptions::new().len(length).map(&file) } {
+        Ok(mapping) => Arc::new(mapping),
+        Err(error) if matches!(
+            error.kind(),
+            std::io::ErrorKind::InvalidInput | std::io::ErrorKind::UnexpectedEof
+        ) => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    if blake3::hash(&mapping[..]).as_bytes() != &expected_checksum {
+        return Ok(None);
+    }
+    match SceneGraphView::parse_mmap_owned(mapping) {
+        Ok(view) => Ok(Some(view)),
+        Err(_) => Ok(None),
+    }
+}
+
 /// Errors raised while preparing an opt-in UIAI script host.
 #[derive(Debug)]
 pub(crate) enum UiAiScriptHostError {
