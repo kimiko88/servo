@@ -9081,7 +9081,6 @@ dependencies = [
  "libc",
  "log",
  "malloc_size_of_derive",
- "memmap2",
  "mime",
  "ohos-media-sys",
  "ohos-sys-opaque-types",
