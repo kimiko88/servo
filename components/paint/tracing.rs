@@ -53,6 +53,8 @@ mod from_constellation {
                 Self::GenerateImageKeysForPipeline(..) => target!("GenerateImageKeysForPipeline"),
                 Self::DelayNewFrameForCanvas(..) => target!("DelayFramesForCanvas"),
                 Self::ScreenshotReadinessReponse(..) => target!("ScreenshotReadinessResponse"),
+                Self::UiAiPaintStream(..) => target!("UiAiPaintStream"),
+                Self::UiAiDynamicUpdate(..) => target!("UiAiDynamicUpdate"),
             }
         }
     }

@@ -3,7 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::cell::{Cell, LazyCell};
-use std::collections::hash_map::Entry;
+use std::collections::{hash_map::Entry, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -14,6 +14,7 @@ use embedder_traits::{
     ScreenshotCaptureError, Scroll, ViewportDetails, WebViewPoint, WebViewRect,
 };
 use euclid::{Point2D, Rect, Scale, Size2D};
+use fonts::WebRenderShapedText;
 use gleam::gl::RENDERER;
 use image::RgbaImage;
 use log::{debug, error, info, warn};
@@ -26,8 +27,7 @@ use paint_api::viewport_description::ViewportDescription;
 use paint_api::{
     ImageUpdate, PipelineExitSource, SendableFrameTree, SerializableDisplayListPayload,
     SerializableImageData, UiAiDynamicUpdate, UiAiImageKind, UiAiPaintStream,
-    UiAiResolvedImageKey, UiAiShapedTextRun, WebRenderExternalImageHandlers,
-    WebRenderImageHandlerType, WebViewTrait,
+    UiAiShapedTextRun, WebRenderExternalImageHandlers, WebViewTrait,
 };
 use profile_traits::time::{ProfilerCategory, ProfilerChan};
 use profile_traits::time_profile;
@@ -51,8 +51,10 @@ use webrender_api::units::{
     WorldPoint,
 };
 use webrender_api::{
-    self, BuiltDisplayList, BuiltDisplayListDescriptor, ColorF, DirtyRect, DisplayListPayload,
+    self, BuiltDisplayList, BuiltDisplayListDescriptor, ColorF, DirtyRect, DisplayListBuilder,
+    DisplayListPayload,
     DocumentId, DynamicProperties, Epoch as WebRenderEpoch, ExternalScrollId, FontInstanceKey,
+    GlyphOptions,
     FontInstanceOptions, FontInstancePlatformOptions, FontKey, FontVariation, ImageData, ImageKey,
     NativeFontHandle, PipelineId as WebRenderPipelineId, PropertyBinding, PropertyBindingKey,
     PropertyValue, ReferenceFrameKind, RenderReasons, SampledScrollOffset, SpaceAndClipInfo,
@@ -71,7 +73,7 @@ use crate::webrender_external_images::WebGLExternalImages;
 use crate::webview_renderer::{PinchZoomResult, ScrollResult, UnknownWebView, WebViewRenderer};
 use crate::uiai_webrender::{
     append_dynamic_properties, translate_paint_stream, UiAiDynamicPropertyKeys,
-    UiAiImageKeyResolver, UiAiRenderCounters, UiAiDynamicValues, WebRenderShapedText,
+    UiAiImageKeyResolver,
 };
 
 /// A [`Painter`] is responsible for all of the painting to a particular [`RenderingContext`].
@@ -1164,8 +1166,8 @@ impl Painter {
                 return;
             };
             let old_scale = webview_renderer.device_pixels_per_page_pixel();
-            let is_root_pipeline = Some(wr_pipeline_id) == webview_renderer.root_pipeline_id;
-            let details = webview_renderer.ensure_pipeline_details(wr_pipeline_id);
+            let is_root_pipeline = Some(pipeline_id) == webview_renderer.root_pipeline_id;
+            let details = webview_renderer.ensure_pipeline_details(pipeline_id);
             details.install_new_scroll_tree_and_iframes(
                 display_list_info.scroll_tree,
                 display_list_info.iframes,
@@ -1196,7 +1198,7 @@ impl Painter {
         self.uiai_dynamic_keys.insert(pipeline_id, dynamic_keys);
         if let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) {
             webview_renderer
-                .ensure_pipeline_details(wr_pipeline_id)
+                .ensure_pipeline_details(pipeline_id)
                 .display_list_epoch = Some(epoch.into());
         }
 

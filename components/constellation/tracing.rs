@@ -211,6 +211,8 @@ mod from_script {
                 Self::AddTupleToUpgradeInsecureNavigationsSet(..) => {
                     target!("AddTupleToUpgradeInsecureNavigationsSet")
                 },
+                Self::UiAiRequestDeopt(..) => target!("UiAiRequestDeopt"),
+                Self::UiAiSetPipelineMode(..) => target!("UiAiSetPipelineMode"),
             }
         }
     }

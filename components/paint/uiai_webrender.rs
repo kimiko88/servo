@@ -10,19 +10,19 @@ use fonts::{FontContext, FontRef, ShapingOptions, WebRenderShapedText};
 use paint_api::UiAiDynamicValues;
 use servo_base::id::PainterId;
 use uiai_engine::{
-    LinearGradientResource, PaintOpcode, PaintOp, PaintResources, PaintStream,
+    LinearGradientResource, PaintOpcode, PaintOp, PaintStream,
     PathResource, ANIMATED_LAYER,
 };
 use webrender_api::units::{
-    LayoutPoint, LayoutRect, LayoutSize, LayoutTransform, LayoutVector2D,
+    LayoutPoint, LayoutRect, LayoutSideOffsets, LayoutSize, LayoutTransform, LayoutVector2D,
 };
 use webrender_api::{
     AlphaType, BorderDetails, BorderRadius, BorderSide, BorderStyle, ColorF,
     CommonItemProperties, ComplexClipRegion, DisplayListBuilder, DynamicProperties,
-    ExtendMode, FilterOp, FontInstanceKey, GlyphOptions, GradientStop, ImageKey,
-    ImageRendering, LayoutSideOffsets, MixBlendMode, NormalBorder, PrimitiveFlags,
+    ExtendMode, FilterOp, GradientStop, ImageKey, ImageRendering, MixBlendMode,
+    NormalBorder, PrimitiveFlags,
     PropertyBinding, PropertyBindingKey, PropertyValue as WrPropertyValue, RasterSpace, ReferenceFrameKind,
-    Shadow, SpaceAndClipInfo, SpatialId, SpatialTreeItemKey, StackingContextFlags,
+    Shadow, SpaceAndClipInfo, SpatialId, StackingContextFlags,
     TransformStyle,
 };
 use webrender::Transaction;
@@ -342,7 +342,7 @@ pub fn translate_paint_stream(
                     &common,
                     bounds,
                     gradient_id,
-                    bounds.size,
+                    bounds.size(),
                     LayoutSize::zero(),
                 );
                 stats.gradients += 1;
@@ -438,7 +438,6 @@ pub fn translate_paint_stream(
                     vec![FilterOp::Opacity(PropertyBinding::Value(opacity), opacity)]
                 };
                 builder.push_stacking_context(
-                    LayoutPoint::new(operation.bounds[0], operation.bounds[1]),
                     current_spatial,
                     PrimitiveFlags::empty(),
                     clip_chain,
@@ -446,9 +445,9 @@ pub fn translate_paint_stream(
                     MixBlendMode::Normal,
                     &filters,
                     &[],
-                    &[],
                     RasterSpace::Screen,
                     StackingContextFlags::empty(),
+                    None,
                 );
                 layer_stack.push(operation.node_idx);
                 stats.layers += 1;
@@ -483,7 +482,6 @@ pub fn translate_paint_stream(
                         should_snap: false,
                         paired_with_perspective: false,
                     },
-                    SpatialTreeItemKey::new(u64::from(operation.node_idx), 0x5549_4149),
                 );
                 spatial_stack.push(current_spatial);
                 current_spatial = next_spatial;
@@ -526,7 +524,6 @@ pub fn translate_paint_stream(
                     &common,
                     &[FilterOp::Blur(blur, blur)],
                     &[],
-                    &[],
                 );
             },
         }
@@ -547,7 +544,7 @@ fn transform_from_paint_op(operation: &PaintOp) -> [f32; 6] {
 }
 
 fn op_rect(operation: &PaintOp) -> LayoutRect {
-    LayoutRect::new(
+    LayoutRect::from_origin_and_size(
         LayoutPoint::new(operation.bounds[0], operation.bounds[1]),
         LayoutSize::new(operation.bounds[2].max(0.0), operation.bounds[3].max(0.0)),
     )
@@ -587,12 +584,12 @@ fn web_render_gradient(
         .collect();
     Ok(WebRenderGradient {
         start: LayoutPoint::new(
-            bounds.origin.x + gradient.start[0],
-            bounds.origin.y + gradient.start[1],
+            bounds.min.x + gradient.start[0],
+            bounds.min.y + gradient.start[1],
         ),
         end: LayoutPoint::new(
-            bounds.origin.x + gradient.end[0],
-            bounds.origin.y + gradient.end[1],
+            bounds.min.x + gradient.end[0],
+            bounds.min.y + gradient.end[1],
         ),
         stops,
     })
