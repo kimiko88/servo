@@ -705,6 +705,21 @@ impl ResourceThreads {
         receiver.recv().unwrap_or(false)
     }
 
+    /// Remove one UIAI representation and release the artifacts it owns.
+    pub fn remove_uiai_cache_entry(
+        &self,
+        key: &str,
+        kind: UiAiCacheRecordKind,
+    ) -> bool {
+        let (sender, receiver) = generic_channel::channel().unwrap();
+        let _ = self.core_thread.send(CoreResourceMsg::RemoveUiAiCacheEntry {
+            key: key.to_owned(),
+            kind,
+            sender,
+        });
+        receiver.recv().unwrap_or(false)
+    }
+
     pub fn cache_entries(&self) -> Vec<CacheEntryDescriptor> {
         let (sender, receiver) = generic_channel::channel().unwrap();
         let _ = self
@@ -1032,6 +1047,12 @@ pub enum CoreResourceMsg {
         etag: Option<String>,
         last_modified: Option<String>,
         now_unix_ms: u64,
+        sender: GenericSender<bool>,
+    },
+    /// Remove one UIAI cache record after a representation-changing or non-cacheable response.
+    RemoveUiAiCacheEntry {
+        key: String,
+        kind: UiAiCacheRecordKind,
         sender: GenericSender<bool>,
     },
     /// Clear the network and explicitly opted-in UIAI caches.
