@@ -4836,7 +4836,14 @@ impl ScriptThread {
                             },
                             UiAiCacheState::StaleWhileRevalidate => {
                                 let webview_id = incomplete.webview_id();
-                                let rendered = {
+                                let rendered = self.render_ui_ai_scene(
+                                    &incomplete,
+                                    view,
+                                    Epoch(1),
+                                    true,
+                                    true,
+                                );
+                                if rendered {
                                     let _ = self.senders.pipeline_to_constellation_sender.send((
                                         webview_id,
                                         incomplete.pipeline_id,
@@ -4852,15 +4859,6 @@ impl ScriptThread {
                                             UiAiPipelineMode::SgbinFastPath,
                                         ),
                                     ));
-                                    self.render_ui_ai_scene(
-                                        &incomplete,
-                                        view,
-                                        Epoch(1),
-                                        true,
-                                        true,
-                                    )
-                                };
-                                if rendered {
                                     add_ui_ai_conditional_headers(&mut request_builder, &entry);
                                     request_builder.cache_mode = CacheMode::NoStore;
                                     navigation_cache_state = Some(UiAiNavigationCacheState {
