@@ -165,37 +165,30 @@ pub fn partitioned_uiai_cache_key(
     converter_version: &str,
     vary: Option<&str>,
 ) -> Option<PartitionedCacheKey> {
-    let client = request.client.as_ref();
-    let top_level_site = client
-        .and_then(|client| client.network_partition_key.as_ref())
-        .map(|site| match site {
-            Site::Opaque(origin) => format!("opaque:{origin:?}"),
-            Site::Tuple { scheme, host } => format!("{scheme}://{host:?}"),
-        })
-        .unwrap_or_else(|| "unpartitioned".to_owned());
+    // A missing Fetch partition key or frame origin is not a shared
+    // "unpartitioned" bucket. Fail closed instead of allowing an entry to be
+    // reused across top-level sites or opaque client contexts.
+    let client = request.client.as_ref()?;
+    let top_level_site = client.network_partition_key.as_ref().map(|site| match site {
+        Site::Opaque(origin) => format!("opaque:{origin:?}"),
+        Site::Tuple { scheme, host } => format!("{scheme}://{host:?}"),
+    })?;
+
     let current_url = request.current_url();
     let target_origin = current_url.origin();
-    let client_origin = client
-        .and_then(|client| match &client.origin {
-            Origin::Origin(origin) => Some(origin),
-            Origin::Client => None,
-        })
-        .or_else(|| match &request.origin {
-            Origin::Origin(origin) => Some(origin),
-            Origin::Client => None,
-        });
-    let frame_origin = client_origin
-        .map(|origin| format!("{origin:?}"))
-        .unwrap_or_else(|| "opaque-or-unavailable".to_owned());
+    let client_origin = match &client.origin {
+        Origin::Origin(origin) => Some(origin),
+        Origin::Client => None,
+    }
+    .or_else(|| match &request.origin {
+        Origin::Origin(origin) => Some(origin),
+        Origin::Client => None,
+    })?;
+    let frame_origin = format!("{client_origin:?}");
 
-    let header_cross_site = request
-        .headers
-        .get("sec-fetch-site")
-        .and_then(|value| value.to_str().ok())
-        .map(|value| value.eq_ignore_ascii_case("cross-site"));
-    let origin_cross_site = client_origin
-        .is_some_and(|origin| !is_same_site(origin, &target_origin));
-    let is_cross_site = header_cross_site.unwrap_or(origin_cross_site);
+    // Derive this from Servo's origin/site primitives rather than trusting a
+    // request header as the cache partition authority.
+    let is_cross_site = !is_same_site(client_origin, &target_origin);
 
     let dpr = request
         .headers
@@ -211,6 +204,7 @@ pub fn partitioned_uiai_cache_key(
         .get("sec-ch-prefers-color-scheme")
         .and_then(|value| value.to_str().ok())
         .unwrap_or("unspecified")
+        .trim()
         .to_ascii_lowercase();
 
     let request_headers: BTreeMap<String, String> = request
