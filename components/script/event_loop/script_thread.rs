@@ -3561,6 +3561,19 @@ impl ScriptThread {
             return None;
         }
 
+        if let Some(state) = self
+            .uiai_navigation_cache
+            .borrow()
+            .get(&pipeline_id)
+            .cloned()
+        {
+            // A real non-SGBIN response changes the representation at this
+            // URL; invalidate the previous snapshot before loading HTML/XML.
+            let _ = self.resource_threads.remove_uiai_cache_entry(
+                &state.key,
+                UiAiCacheRecordKind::Page,
+            );
+        }
         self.uiai_navigation_cache.borrow_mut().remove(&pipeline_id);
         self.uiai_response_metadata.borrow_mut().remove(&pipeline_id);
         let load = self.incomplete_loads.borrow_mut().remove(idx);
@@ -3637,19 +3650,31 @@ impl ScriptThread {
         };
         let metadata = self.uiai_response_metadata.borrow().get(&pipeline_id).cloned();
         let Some(metadata) = metadata else {
+            let _ = self.resource_threads.remove_uiai_cache_entry(
+                &state.key,
+                UiAiCacheRecordKind::Page,
+            );
             return;
         };
         if metadata.status.raw_code() != 200
             || metadata.final_url.as_str().split('#').next().unwrap_or_default()
                 != state.request_url
         {
-            // Redirected responses are deliberately left to the normal HTTP
-            // cache until their final-URL mapping can be represented explicitly.
+            // A redirect or a non-200 representation supersedes this URL's
+            // old SGBIN entry. Do not allow a later Fresh lookup to skip it.
+            let _ = self.resource_threads.remove_uiai_cache_entry(
+                &state.key,
+                UiAiCacheRecordKind::Page,
+            );
             return;
         }
         let (cache_control, vary, etag, last_modified) =
             ui_ai_response_headers(Some(&metadata));
         if !vary_is_covered(vary.as_deref(), &state.request_header_names) {
+            let _ = self.resource_threads.remove_uiai_cache_entry(
+                &state.key,
+                UiAiCacheRecordKind::Page,
+            );
             return;
         }
 
@@ -3657,7 +3682,7 @@ impl ScriptThread {
         // there is no trustworthy HTML stylesheet/article source to invent
         // artifacts from at this boundary. Artifact-level reuse is populated
         // by the HTML conversion pipeline when that navigation path is enabled.
-        let _ = self.resource_threads.store_uiai_cache(
+        let stored = self.resource_threads.store_uiai_cache(
             &state.key,
             bytes.to_vec(),
             cache_control,
@@ -3669,6 +3694,13 @@ impl ScriptThread {
             Vec::new(),
             SystemTime::now(),
         );
+        if !stored {
+            // Includes Cache-Control: no-store, Vary: *, and persistence errors.
+            let _ = self.resource_threads.remove_uiai_cache_entry(
+                &state.key,
+                UiAiCacheRecordKind::Page,
+            );
+        }
     }
 
     /// Convert one validated snapshot into the native Paint stream. Sending a
