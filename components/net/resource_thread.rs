@@ -794,6 +794,25 @@ impl ResourceChannelManager {
                 });
                 sender.send_or_ignore(refreshed);
             },
+            CoreResourceMsg::RemoveUiAiCacheEntry { key, kind, sender } => {
+                let removed = http_state.ui_ai_cache.as_ref().is_some_and(|cache| {
+                    let Some(key) = PartitionedCacheKey::from_hex(key) else {
+                        return false;
+                    };
+                    let kind = match kind {
+                        UiAiCacheRecordKind::Page => CacheRecordKind::Page,
+                        UiAiCacheRecordKind::SpaSnapshot => CacheRecordKind::SpaSnapshot,
+                    };
+                    match cache.remove(&key, kind) {
+                        Ok(removed) => removed,
+                        Err(error) => {
+                            warn!("UIAI cache entry invalidation failed: {error}");
+                            false
+                        },
+                    }
+                });
+                sender.send_or_ignore(removed);
+            },
             CoreResourceMsg::ClearCache(sender) => {
                 http_state.http_cache.clear();
                 if let Some(cache) = &http_state.ui_ai_cache {
