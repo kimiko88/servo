@@ -38,10 +38,10 @@ pub use js_bridge::{
     absolute_layout_boxes, dispatch_input_event, dispatch_pointer_event, dispatch_submit,
     flush_cmd_ring, hit_test, DirtyFlag, EventDispatch, HitTestResult, InputEventKind,
 };
-pub use sgbin::{SceneGraphView, SgbinError};
+pub use sgbin::{ChildIter, NodeView, PropIter, SceneGraphView, SgbinError, SgbinValueRef};
 pub use shared_bridge::{
     build_legacy_handles, flag_index, HandleInterner, LegacyIdMap, MutationCmd, MutationOpcode,
-    RingError, SharedBridge, SharedLayoutBox,
+    RingError, SharedBridge, SharedLayoutBox, SharedMemoryArena,
 };
 pub use paint_emitter::{
     emit_paint_stream, verify_paint_stream_balance, ImageResource, LinearGradientResource,
