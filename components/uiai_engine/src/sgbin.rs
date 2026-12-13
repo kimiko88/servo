@@ -667,28 +667,6 @@ impl<'a> SceneGraphView<'a> {
         Err(SgbinError::InvalidStringReference(relative_offset))
     }
 
-    /// Alias emphasizing that the returned string borrows the validated payload.
-    pub fn payload_str(&self, relative_offset: u32) -> Result<&str, SgbinError> {
-        self.string_at(relative_offset)
-    }
-
-    /// Return a non-allocating node view over one validated record.
-    pub fn node_view(&self, index: usize) -> Result<NodeView<'_, 'a>, SgbinError> {
-        self.node(index)?;
-        Ok(NodeView { view: self, index })
-    }
-
-    /// Read the current sample of one validated signal without constructing a Signal.
-    pub fn read_signal_current_f32(&self, index: usize) -> Result<f32, SgbinError> {
-        if index >= self.signal_count {
-            return Err(SgbinError::OutOfBounds("signal index"));
-        }
-        let offset = self.signal_offset
-            .checked_add(index.checked_mul(SIGNAL_RECORD_BYTES).ok_or(SgbinError::Overflow)?)
-            .ok_or(SgbinError::Overflow)?;
-        get_f32(self.bytes(), offset + 20)
-    }
-
     /// Decode all properties on a node in canonical key order.
     /// The SGBIN key/value ranges have already been validated.
     pub fn properties(&self, node_index: usize) -> Result<Vec<Property>, SgbinError> {
