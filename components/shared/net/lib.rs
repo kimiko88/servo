@@ -616,9 +616,93 @@ pub struct ResourceThreads {
     pub core_thread: CoreResourceThread,
 }
 
+fn ui_ai_unix_ms(time: std::time::SystemTime) -> u64 {
+    time.duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(u64::MAX as u128) as u64
+}
+
 impl ResourceThreads {
     pub fn new(core_thread: CoreResourceThread) -> ResourceThreads {
         ResourceThreads { core_thread }
+    }
+
+    /// Look up a partitioned UIAI cache entry. The returned file path is a
+    /// content-addressed immutable blob; validate and mmap it before use.
+    pub fn lookup_uiai_cache(
+        &self,
+        key: &str,
+        kind: UiAiCacheRecordKind,
+        now: std::time::SystemTime,
+    ) -> Option<UiAiCacheLookup> {
+        let (sender, receiver) = generic_channel::channel().unwrap();
+        let _ = self.core_thread.send(CoreResourceMsg::LookupUiAiCache {
+            key: key.to_owned(),
+            kind,
+            now_unix_ms: ui_ai_unix_ms(now),
+            sender,
+        });
+        receiver.recv().unwrap_or(None)
+    }
+
+    /// Store converted SGBIN bytes and their deduplicated stylesheet/subtree
+    /// artifacts. Returns false when policy bypasses or the write fails.
+    #[expect(clippy::too_many_arguments)]
+    pub fn store_uiai_cache(
+        &self,
+        key: &str,
+        bytes: Vec<u8>,
+        cache_control: Option<String>,
+        vary: Option<String>,
+        etag: Option<String>,
+        last_modified: Option<String>,
+        kind: UiAiCacheRecordKind,
+        stylesheet_artifacts: Vec<Vec<u8>>,
+        subtree_artifacts: Vec<Vec<u8>>,
+        now: std::time::SystemTime,
+    ) -> bool {
+        let (sender, receiver) = generic_channel::channel().unwrap();
+        let _ = self.core_thread.send(CoreResourceMsg::StoreUiAiCache {
+            key: key.to_owned(),
+            bytes,
+            cache_control,
+            vary,
+            etag,
+            last_modified,
+            kind,
+            stylesheet_artifacts,
+            subtree_artifacts,
+            now_unix_ms: ui_ai_unix_ms(now),
+            sender,
+        });
+        receiver.recv().unwrap_or(false)
+    }
+
+    /// Update TTL/validator metadata after a network 304 without rewriting the
+    /// immutable SGBIN payload.
+    pub fn revalidate_uiai_cache_304(
+        &self,
+        key: &str,
+        kind: UiAiCacheRecordKind,
+        cache_control: Option<String>,
+        vary: Option<String>,
+        etag: Option<String>,
+        last_modified: Option<String>,
+        now: std::time::SystemTime,
+    ) -> bool {
+        let (sender, receiver) = generic_channel::channel().unwrap();
+        let _ = self.core_thread.send(CoreResourceMsg::RevalidateUiAiCache304 {
+            key: key.to_owned(),
+            kind,
+            cache_control,
+            vary,
+            etag,
+            last_modified,
+            now_unix_ms: ui_ai_unix_ms(now),
+            sender,
+        });
+        receiver.recv().unwrap_or(false)
     }
 
     pub fn cache_entries(&self) -> Vec<CacheEntryDescriptor> {
@@ -814,6 +898,32 @@ pub enum FetchChannels {
     Prefetch,
 }
 
+/// UIAI's persistent representation cache is isolated from the ordinary HTTP cache.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum UiAiCacheRecordKind {
+    Page,
+    SpaSnapshot,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum UiAiCacheState {
+    Fresh,
+    StaleWhileRevalidate,
+    MustRevalidate,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct UiAiCacheLookup {
+    pub state: UiAiCacheState,
+    pub file_path: String,
+    pub checksum: [u8; 32],
+    pub size_bytes: u64,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    pub soft_expires_unix_ms: u64,
+    pub hard_expires_unix_ms: u64,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 pub enum CoreResourceMsg {
     Fetch(RequestBuilder, FetchChannels),
@@ -892,7 +1002,39 @@ pub enum CoreResourceMsg {
     RemoveHistoryStates(Vec<HistoryStateId>),
     /// Gets a list of origin descriptors derived from entries in the cache
     GetCacheEntries(GenericSender<Vec<CacheEntryDescriptor>>),
-    /// Clear the network cache.
+    /// Look up a validated UIAI cache descriptor in the public storage partition.
+    LookupUiAiCache {
+        key: String,
+        kind: UiAiCacheRecordKind,
+        now_unix_ms: u64,
+        sender: GenericSender<Option<UiAiCacheLookup>>,
+    },
+    /// Store an explicitly opted-in converted UIAI document or SPA snapshot.
+    StoreUiAiCache {
+        key: String,
+        bytes: Vec<u8>,
+        cache_control: Option<String>,
+        vary: Option<String>,
+        etag: Option<String>,
+        last_modified: Option<String>,
+        kind: UiAiCacheRecordKind,
+        stylesheet_artifacts: Vec<Vec<u8>>,
+        subtree_artifacts: Vec<Vec<u8>>,
+        now_unix_ms: u64,
+        sender: GenericSender<bool>,
+    },
+    /// Refresh the metadata and validators after an actual HTTP 304 response.
+    RevalidateUiAiCache304 {
+        key: String,
+        kind: UiAiCacheRecordKind,
+        cache_control: Option<String>,
+        vary: Option<String>,
+        etag: Option<String>,
+        last_modified: Option<String>,
+        now_unix_ms: u64,
+        sender: GenericSender<bool>,
+    },
+    /// Clear the network and explicitly opted-in UIAI caches.
     ClearCache(Option<GenericSender<()>>),
     /// Send the service worker network mediator for an origin to CoreResourceThread
     NetworkMediator(GenericSender<CustomResponseMediator>, ImmutableOrigin),

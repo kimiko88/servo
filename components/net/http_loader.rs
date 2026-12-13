@@ -2,8 +2,10 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::iter::FromIterator;
+use std::io;
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc as StdArc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -42,10 +44,11 @@ use ipc_channel::router::ROUTER;
 use log::{debug, error, info, log_enabled, warn};
 use malloc_size_of::{MallocSizeOf, MallocSizeOfOps};
 use net_traits::blob_url_store::UrlWithBlobClaim;
+use net_traits::UiAiCacheLookup;
 use net_traits::fetch::headers::get_value_from_header_list;
 use net_traits::http_status::HttpStatus;
 use net_traits::policy_container::{EmbedderPolicyValue, RequestPolicyContainer};
-use net_traits::pub_domains::{is_same_site, reg_suffix};
+use net_traits::pub_domains::{is_same_site, reg_suffix, Site};
 use net_traits::request::{
     BackpressureMode, BodyChunkRequest, BodyChunkResponse, CacheMode, CredentialsMode, Destination,
     Initiator, Origin, RedirectMode, Referrer, Request, RequestBuilder, RequestClient, RequestMode,
@@ -82,6 +85,7 @@ use tokio_stream::wrappers::ReceiverStream;
 #[cfg(feature = "tracing")]
 use tracing::Instrument;
 use uuid::Uuid;
+use uiai_engine::{PartitionKeyInput, PartitionedCacheKey, digest_vary_headers};
 
 use crate::async_runtime::spawn_task;
 use crate::connector::{
@@ -113,6 +117,7 @@ use crate::http_cache::{
 };
 use crate::resource_thread::{AuthCache, AuthCacheEntry};
 use crate::websocket_loader::start_websocket;
+use crate::uiai_mmap::MmapSgbinHandle;
 
 #[cfg(feature = "devtools")]
 type DevtoolsResponse = Option<devtools_traits::ChromeToDevtoolsControlMsg>;
@@ -135,12 +140,107 @@ pub struct HttpState {
     pub hsts_list: RwLock<HstsList>,
     pub cookie_jar: RwLock<CookieStorage>,
     pub http_cache: HttpCache,
+    /// Persistent cache used only by the explicitly selected UIAI pipeline.
+    pub(crate) ui_ai_cache: Option<uiai_engine::IncrementalDiskCache>,
     pub auth_cache: RwLock<AuthCache>,
     pub cors_cache: RwLock<CorsCache>,
     pub history_states: RwLock<FxHashMap<HistoryStateId, Vec<u8>>>,
     pub client: ServoClient,
     pub override_manager: CertificateErrorOverrideManager,
     pub embedder_proxy: GenericEmbedderProxy<NetToEmbedderMsg>,
+}
+
+/// Map a ResourceThreads cache descriptor without copying or parsing the SGBIN
+/// payload into an owned Vec. A failed digest/header check is a cache miss.
+pub fn open_uiai_cache_mmap(
+    entry: &UiAiCacheLookup,
+) -> io::Result<Option<MmapSgbinHandle>> {
+    MmapSgbinHandle::open_verified(Path::new(&entry.file_path), entry.checksum)
+}
+
+/// Derive the UIAI representation key from Servo's existing Fetch partition.
+/// Vary is folded into the key using the request values for the named fields.
+pub fn partitioned_uiai_cache_key(
+    request: &Request,
+    converter_version: &str,
+    vary: Option<&str>,
+) -> Option<PartitionedCacheKey> {
+    let client = request.client.as_ref();
+    let top_level_site = client
+        .and_then(|client| client.network_partition_key.as_ref())
+        .map(|site| match site {
+            Site::Opaque(origin) => format!("opaque:{origin:?}"),
+            Site::Tuple { scheme, host } => format!("{scheme}://{host:?}"),
+        })
+        .unwrap_or_else(|| "unpartitioned".to_owned());
+    let current_url = request.current_url();
+    let target_origin = current_url.origin();
+    let client_origin = client
+        .and_then(|client| match &client.origin {
+            Origin::Origin(origin) => Some(origin),
+            Origin::Client => None,
+        })
+        .or_else(|| match &request.origin {
+            Origin::Origin(origin) => Some(origin),
+            Origin::Client => None,
+        });
+    let frame_origin = client_origin
+        .map(|origin| format!("{origin:?}"))
+        .unwrap_or_else(|| "opaque-or-unavailable".to_owned());
+
+    let header_cross_site = request
+        .headers
+        .get("sec-fetch-site")
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.eq_ignore_ascii_case("cross-site"));
+    let origin_cross_site = client_origin
+        .is_some_and(|origin| !is_same_site(origin, &target_origin));
+    let is_cross_site = header_cross_site.unwrap_or(origin_cross_site);
+
+    let dpr = request
+        .headers
+        .get("dpr")
+        .or_else(|| request.headers.get("sec-ch-dpr"))
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite() && *value >= 0.0)
+        .map(|value| (value * 1000.0).round().min(u32::MAX as f64) as u32)
+        .unwrap_or(1000);
+    let color_scheme = request
+        .headers
+        .get("sec-ch-prefers-color-scheme")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("unspecified")
+        .to_ascii_lowercase();
+
+    let request_headers: BTreeMap<String, String> = request
+        .headers
+        .iter()
+        .filter_map(|(name, value)| {
+            value
+                .to_str()
+                .ok()
+                .map(|value| (name.as_str().to_ascii_lowercase(), value.to_owned()))
+        })
+        .collect();
+    let vary_digest = digest_vary_headers(vary, &request_headers);
+    let normalized_url = current_url
+        .as_str()
+        .split('#')
+        .next()
+        .unwrap_or(current_url.as_str())
+        .to_owned();
+
+    Some(PartitionedCacheKey::new(&PartitionKeyInput {
+        converter_version: converter_version.to_owned(),
+        top_level_site,
+        frame_origin,
+        is_cross_site,
+        dpr_milli: dpr,
+        color_scheme,
+        vary_digest,
+        normalized_url,
+    }))
 }
 
 impl HttpState {

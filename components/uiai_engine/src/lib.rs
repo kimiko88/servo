@@ -8,6 +8,7 @@
 
 pub mod html_css_converter;
 pub mod hybrid_scene;
+pub mod incremental_disk_cache;
 pub mod js_bridge;
 pub mod paint_emitter;
 pub mod projections;
@@ -19,6 +20,14 @@ pub mod servo_host;
 pub use html_css_converter::{
     convert_html_document, convert_html_fragment, ConversionContext, ConversionError,
     ConversionResult, StylesheetIndex,
+};
+pub use incremental_disk_cache::{
+    digest_vary_headers, parse_cache_control, rebuild_legacy_id_map, scan_semantic_chunks,
+    splice_fragments_to_sgbin, splice_with_shell, CacheArtifacts, CacheControlDirectives,
+    CacheError, CacheHit, CacheLookupResult, CacheRecordKind, CacheStoreOptions,
+    CacheStoreResult, EffectiveTtl, IncrementalCommitStats, IncrementalDiskCache,
+    PartitionedCacheKey, PartitionKeyInput, SemanticChunk, StylesheetCache,
+    SubtreeFragment, TtlPolicy, CONVERTER_VERSION,
 };
 pub use hybrid_scene::{
     compute_layout,

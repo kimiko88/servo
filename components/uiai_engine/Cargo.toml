@@ -14,12 +14,15 @@ path = "src/lib.rs"
 
 [dependencies]
 accesskit = { workspace = true }
+blake3 = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 memmap2 = { workspace = true }
 sha2 = { workspace = true }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 accesskit_consumer = { workspace = true }
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

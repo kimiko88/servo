@@ -26,6 +26,8 @@ pub mod subresource_integrity;
 #[cfg(feature = "test-util")]
 pub mod test_util;
 mod websocket_loader;
+#[allow(unsafe_code)]
+pub mod uiai_mmap;
 
 /// An implementation of the [Fetch specification](https://fetch.spec.whatwg.org/)
 pub mod fetch {

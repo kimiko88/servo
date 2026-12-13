@@ -49,6 +49,7 @@ aws-lc-rs = { version = "1.17", default-features = false, features = ["aws-lc-sy
 backtrace = "0.3"
 base64 = "0.23.0"
 base64ct = { version = "1.8", features = ["alloc"] }
+blake3 = "1.8.2"
 bitflags = "2.11"
 blurmock = "0.1.2"
 bpaf = "0.9.26"

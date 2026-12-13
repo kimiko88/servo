@@ -11,11 +11,12 @@ use std::io::{self, BufReader};
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 use std::thread;
+use std::time::{Duration, UNIX_EPOCH};
 
 use cookie::Cookie;
 use embedder_traits::GenericEmbedderProxy;
 use hyper_serde::Serde;
-use log::{debug, trace};
+use log::{debug, trace, warn};
 use malloc_size_of_derive::MallocSizeOf;
 use net_traits::blob_url_store::{BlobTokenCommunicator, parse_blob_url};
 use net_traits::filemanager_thread::FileTokenCheck;
@@ -27,8 +28,8 @@ use net_traits::response::{Response, ResponseInit};
 use net_traits::{
     AsyncRuntime, ChannelFetchTaskTarget, CookieData, CookieSource, CoreResourceMsg,
     CoreResourceThread, CustomResponseMediator, DiscardFetch, FetchChannels, FetchTaskTarget,
-    NetworkError, ResourceFetchTiming, ResourceThreads, ResourceTimingType, WebSocketDomAction,
-    WebSocketNetworkEvent,
+    NetworkError, ResourceFetchTiming, ResourceThreads, ResourceTimingType, UiAiCacheLookup,
+    UiAiCacheRecordKind, UiAiCacheState, WebSocketDomAction, WebSocketNetworkEvent,
 };
 use parking_lot::{Mutex, RwLock};
 use profile_traits::generic_callback::GenericCallback as ProfileGenericCallback;
@@ -48,6 +49,10 @@ use servo_base::generic_channel::{
 };
 use servo_url::{ImmutableOrigin, ServoUrl};
 use tokio::sync::{Mutex as TokioMutex, watch};
+use uiai_engine::{
+    CacheArtifacts, CacheLookupResult, CacheRecordKind, CacheStoreOptions, CacheStoreResult,
+    IncrementalDiskCache, PartitionedCacheKey, TtlPolicy,
+};
 
 use crate::async_runtime::{init_async_runtime, spawn_task};
 use crate::connector::{
@@ -216,6 +221,14 @@ fn create_http_states(
     let cookie_jar = servo_base::read_json_from_file(&storage_directory, "cookie_jar.json")
         .unwrap_or_else(|_| CookieStorage::new(150));
 
+    let ui_ai_cache = match IncrementalDiskCache::open(cache_directory.join("uiai"), TtlPolicy::default()) {
+        Ok(cache) => Some(cache),
+        Err(error) => {
+            warn!("Unable to initialize the UIAI disk cache: {error}");
+            None
+        },
+    };
+
     let override_manager = CertificateErrorOverrideManager::new();
     let http_state = HttpState {
         hsts_list: RwLock::new(hsts_list),
@@ -224,6 +237,7 @@ fn create_http_states(
         cors_cache: RwLock::new(CorsCache::default()),
         history_states: RwLock::new(FxHashMap::default()),
         http_cache: HttpCache::new(HttpCacheAssignment::Public(cache_directory)),
+        ui_ai_cache,
         client: create_http_client(create_tls_config(
             ca_certificates.clone(),
             ignore_certificate_errors,
@@ -241,6 +255,7 @@ fn create_http_states(
         cors_cache: RwLock::new(CorsCache::default()),
         history_states: RwLock::new(FxHashMap::default()),
         http_cache: HttpCache::new(HttpCacheAssignment::Private),
+        ui_ai_cache: None,
         client: create_http_client(create_tls_config(
             ca_certificates,
             ignore_certificate_errors,
@@ -682,8 +697,110 @@ impl ResourceChannelManager {
             CoreResourceMsg::GetCacheEntries(sender) => {
                 sender.send_or_ignore(http_state.http_cache.cache_entry_descriptors());
             },
+            CoreResourceMsg::LookupUiAiCache { key, kind, now_unix_ms, sender } => {
+                let result = http_state.ui_ai_cache.as_ref().and_then(|cache| {
+                    let key = PartitionedCacheKey::from_hex(key)?;
+                    let kind = match kind {
+                        UiAiCacheRecordKind::Page => CacheRecordKind::Page,
+                        UiAiCacheRecordKind::SpaSnapshot => CacheRecordKind::SpaSnapshot,
+                    };
+                    match cache.lookup(&key, kind, UNIX_EPOCH + Duration::from_millis(now_unix_ms)) {
+                        Ok(CacheLookupResult::Fresh(hit)) => Some((UiAiCacheState::Fresh, hit)),
+                        Ok(CacheLookupResult::StaleWhileRevalidate(hit)) => {
+                            Some((UiAiCacheState::StaleWhileRevalidate, hit))
+                        },
+                        Ok(CacheLookupResult::MustRevalidate(hit)) => {
+                            Some((UiAiCacheState::MustRevalidate, hit))
+                        },
+                        Ok(CacheLookupResult::Miss) => None,
+                        Err(error) => {
+                            warn!("UIAI cache lookup failed: {error}");
+                            None
+                        },
+                    }
+                }).map(|(state, hit)| UiAiCacheLookup {
+                    state,
+                    file_path: hit.path.to_string_lossy().into_owned(),
+                    checksum: hit.checksum,
+                    size_bytes: hit.size_bytes,
+                    etag: hit.etag,
+                    last_modified: hit.last_modified,
+                    soft_expires_unix_ms: hit.soft_expires_unix_ms,
+                    hard_expires_unix_ms: hit.hard_expires_unix_ms,
+                });
+                sender.send_or_ignore(result);
+            },
+            CoreResourceMsg::StoreUiAiCache {
+                key, bytes, cache_control, vary, etag, last_modified, kind,
+                stylesheet_artifacts, subtree_artifacts, now_unix_ms, sender,
+            } => {
+                let stored = http_state.ui_ai_cache.as_ref().is_some_and(|cache| {
+                    let Some(key) = PartitionedCacheKey::from_hex(key) else {
+                        return false;
+                    };
+                    let kind = match kind {
+                        UiAiCacheRecordKind::Page => CacheRecordKind::Page,
+                        UiAiCacheRecordKind::SpaSnapshot => CacheRecordKind::SpaSnapshot,
+                    };
+                    let options = CacheStoreOptions {
+                        cache_control,
+                        vary,
+                        etag,
+                        last_modified,
+                        kind,
+                        artifacts: CacheArtifacts {
+                            stylesheets: stylesheet_artifacts,
+                            subtrees: subtree_artifacts,
+                        },
+                    };
+                    matches!(
+                        cache.commit_incremental_update(
+                            &key,
+                            &bytes,
+                            options,
+                            UNIX_EPOCH + Duration::from_millis(now_unix_ms),
+                        ),
+                        Ok((CacheStoreResult::Stored { .. }, _stats))
+                    )
+                });
+                sender.send_or_ignore(stored);
+            },
+            CoreResourceMsg::RevalidateUiAiCache304 {
+                key, kind, cache_control, vary, etag, last_modified, now_unix_ms, sender,
+            } => {
+                let refreshed = http_state.ui_ai_cache.as_ref().is_some_and(|cache| {
+                    let Some(key) = PartitionedCacheKey::from_hex(key) else {
+                        return false;
+                    };
+                    let kind = match kind {
+                        UiAiCacheRecordKind::Page => CacheRecordKind::Page,
+                        UiAiCacheRecordKind::SpaSnapshot => CacheRecordKind::SpaSnapshot,
+                    };
+                    match cache.revalidate_304(
+                        &key,
+                        kind,
+                        cache_control.as_deref(),
+                        vary.as_deref(),
+                        etag,
+                        last_modified,
+                        UNIX_EPOCH + Duration::from_millis(now_unix_ms),
+                    ) {
+                        Ok(refreshed) => refreshed,
+                        Err(error) => {
+                            warn!("UIAI cache 304 revalidation failed: {error}");
+                            false
+                        },
+                    }
+                });
+                sender.send_or_ignore(refreshed);
+            },
             CoreResourceMsg::ClearCache(sender) => {
                 http_state.http_cache.clear();
+                if let Some(cache) = &http_state.ui_ai_cache {
+                    if let Err(error) = cache.clear() {
+                        warn!("Unable to clear the UIAI disk cache: {error}");
+                    }
+                }
                 if let Some(sender) = sender {
                     sender.send_or_ignore(());
                 }
