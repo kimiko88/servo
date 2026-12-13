@@ -307,7 +307,8 @@ pub struct SceneGraphView<'a> {
     prop_count: usize,
     node_offset: usize,
     node_count: usize,
-    string_entries: Vec<(u32, u32, u32)>,
+    string_offset: usize,
+    string_bytes: usize,
 }
 
 /// A decoded node header.
@@ -358,6 +359,96 @@ pub enum SgbinValueRef<'a> {
     GridTrackFrF32(f32),
     /// Signal index.
     SignalRef(u32),
+}
+
+/// Borrowed view of one validated node; all iterators retain the same backing lifetime.
+#[derive(Clone, Copy)]
+pub struct NodeView<'view, 'bytes> {
+    view: &'view SceneGraphView<'bytes>,
+    index: usize,
+}
+
+impl<'view, 'bytes> NodeView<'view, 'bytes> {
+    pub fn record(&self) -> Result<NodeRecord, SgbinError> {
+        self.view.node(self.index)
+    }
+
+    pub fn properties(&self) -> Result<PropIter<'view, 'bytes>, SgbinError> {
+        let record = self.record()?;
+        let start = record.prop_start as usize;
+        let end = start.checked_add(record.prop_count as usize).ok_or(SgbinError::Overflow)?;
+        Ok(PropIter { view: self.view, next: start, end })
+    }
+
+    pub fn children(&self) -> Result<ChildIter<'view, 'bytes>, SgbinError> {
+        let record = self.record()?;
+        Ok(ChildIter { view: self.view, next: record.first_child_index, visited: 0 })
+    }
+}
+
+/// Allocation-free iterator over a node's validated property records.
+pub struct PropIter<'view, 'bytes> {
+    view: &'view SceneGraphView<'bytes>,
+    next: usize,
+    end: usize,
+}
+
+impl<'view, 'bytes> Iterator for PropIter<'view, 'bytes> {
+    type Item = Result<(&'view str, SgbinValueRef<'view>), SgbinError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.next >= self.end {
+            return None;
+        }
+        let index = self.next;
+        self.next += 1;
+        let result = (|| {
+            let offset = self.view.prop_offset
+                .checked_add(index.checked_mul(PROP_RECORD_BYTES).ok_or(SgbinError::Overflow)?)
+                .ok_or(SgbinError::Overflow)?;
+            let key = self.view.string_at(get_u32(self.view.bytes(), offset)?)?;
+            let value = self.view.decode_property(index)?;
+            Ok((key, value))
+        })();
+        Some(result)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let remaining = self.end.saturating_sub(self.next);
+        (remaining, Some(remaining))
+    }
+}
+
+impl ExactSizeIterator for PropIter<'_, '_> {}
+
+/// Allocation-free iterator over a node's ordered child indices.
+pub struct ChildIter<'view, 'bytes> {
+    view: &'view SceneGraphView<'bytes>,
+    next: Option<u32>,
+    visited: usize,
+}
+
+impl Iterator for ChildIter<'_, '_> {
+    type Item = Result<u32, SgbinError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let index = self.next?;
+        if self.visited >= self.view.node_count {
+            self.next = None;
+            return Some(Err(SgbinError::InvalidNodeTopology));
+        }
+        self.visited += 1;
+        match self.view.node(index as usize) {
+            Ok(record) => {
+                self.next = record.next_sibling_index;
+                Some(Ok(index))
+            },
+            Err(error) => {
+                self.next = None;
+                Some(Err(error))
+            },
+        }
+    }
 }
 
 impl<'a> SceneGraphView<'a> {
@@ -464,7 +555,7 @@ impl<'a> SceneGraphView<'a> {
         verify_zero_padding(bytes, prop_offset + prop_count * PROP_RECORD_BYTES, string_offset)?;
         verify_zero_padding(bytes, string_offset + string_bytes, node_offset)?;
 
-        let string_entries = parse_string_table(bytes, string_offset, string_bytes)?;
+        parse_string_table(bytes, string_offset, string_bytes)?;
         let view = Self {
             backing,
             signal_offset,
@@ -473,7 +564,8 @@ impl<'a> SceneGraphView<'a> {
             prop_count,
             node_offset,
             node_count,
-            string_entries,
+            string_offset,
+            string_bytes,
         };
         view.validate_signals()?;
         view.validate_properties()?;
@@ -503,6 +595,12 @@ impl<'a> SceneGraphView<'a> {
     /// Number of property records.
     pub fn property_count(&self) -> usize {
         self.prop_count
+    }
+
+    /// Return a borrowed iterator view for one validated node.
+    pub fn node_view(&self, index: usize) -> Result<NodeView<'_, 'a>, SgbinError> {
+        self.node(index)?;
+        Ok(NodeView { view: self, index })
     }
 
     /// Return the decoded node header.
@@ -542,18 +640,53 @@ impl<'a> SceneGraphView<'a> {
     }
 
     /// Return the string at a validated StringTable-relative entry offset.
+    ///
+    /// The table is scanned in place: the validated view retains no heap index,
+    /// keeping parse_zero_copy and borrowed payload reads allocation-free.
     pub fn string_at(&self, relative_offset: u32) -> Result<&str, SgbinError> {
-        let index = self
-            .string_entries
-            .binary_search_by_key(&relative_offset, |entry| entry.0)
-            .map_err(|_| SgbinError::InvalidStringReference(relative_offset))?;
-        let (_, start, length) = self.string_entries[index];
-        std::str::from_utf8(
-            self.bytes()
-                .get(start as usize..start as usize + length as usize)
-                .ok_or(SgbinError::InvalidStringTable)?,
-        )
-        .map_err(|_| SgbinError::InvalidUtf8)
+        let end = checked_add(self.string_offset, self.string_bytes)?;
+        let mut cursor = self.string_offset;
+        while cursor < end {
+            let relative = u32_from(cursor - self.string_offset)?;
+            let length = get_u32(self.bytes(), cursor)? as usize;
+            let data_start = checked_add(cursor, 4)?;
+            let data_end = checked_add(data_start, length)?;
+            if data_end > end {
+                return Err(SgbinError::InvalidStringTable);
+            }
+            if relative == relative_offset {
+                let payload = self.bytes().get(data_start..data_end)
+                    .ok_or(SgbinError::InvalidStringTable)?;
+                return std::str::from_utf8(payload).map_err(|_| SgbinError::InvalidUtf8);
+            }
+            if relative > relative_offset {
+                break;
+            }
+            cursor = align_up(data_end, 4)?;
+        }
+        Err(SgbinError::InvalidStringReference(relative_offset))
+    }
+
+    /// Alias emphasizing that the returned string borrows the validated payload.
+    pub fn payload_str(&self, relative_offset: u32) -> Result<&str, SgbinError> {
+        self.string_at(relative_offset)
+    }
+
+    /// Return a non-allocating node view over one validated record.
+    pub fn node_view(&self, index: usize) -> Result<NodeView<'_, 'a>, SgbinError> {
+        self.node(index)?;
+        Ok(NodeView { view: self, index })
+    }
+
+    /// Read the current sample of one validated signal without constructing a Signal.
+    pub fn read_signal_current_f32(&self, index: usize) -> Result<f32, SgbinError> {
+        if index >= self.signal_count {
+            return Err(SgbinError::OutOfBounds("signal index"));
+        }
+        let offset = self.signal_offset
+            .checked_add(index.checked_mul(SIGNAL_RECORD_BYTES).ok_or(SgbinError::Overflow)?)
+            .ok_or(SgbinError::Overflow)?;
+        get_f32(self.bytes(), offset + 20)
     }
 
     /// Decode all properties on a node in canonical key order.
@@ -627,6 +760,22 @@ impl<'a> SceneGraphView<'a> {
 
         document.check().map_err(|error| SgbinError::InvalidDocument(error.to_string()))?;
         Ok(document)
+    }
+
+    /// Read the current value of a signal without allocating or decoding other fields.
+    pub fn read_signal_current_f32(&self, index: usize) -> Result<f32, SgbinError> {
+        if index >= self.signal_count {
+            return Err(SgbinError::OutOfBounds("signal index"));
+        }
+        let offset = self.signal_offset
+            .checked_add(index.checked_mul(SIGNAL_RECORD_BYTES).ok_or(SgbinError::Overflow)?)
+            .ok_or(SgbinError::Overflow)?;
+        get_f32(self.bytes(), offset + 20)
+    }
+
+    /// Return a validated UTF-8 payload by StringTable-relative entry offset.
+    pub fn payload_str(&self, relative_offset: u32) -> Result<&str, SgbinError> {
+        self.string_at(relative_offset)
     }
 
     /// Return a validated signal record by dense index.
@@ -738,12 +887,8 @@ impl<'a> SceneGraphView<'a> {
             let c = get_f32(self.bytes(), offset + 16)?;
             let current = get_f32(self.bytes(), offset + 20)?;
             if self.bytes()[offset + 24..offset + 32].iter().any(|byte| *byte != 0)
-                || kind > 1
-                || ease > 5
-                || !a.is_finite()
-                || !b.is_finite()
-                || !c.is_finite()
-                || !current.is_finite()
+                || kind > 1 || ease > 5 || !a.is_finite() || !b.is_finite()
+                || !c.is_finite() || !current.is_finite()
             {
                 return Err(SgbinError::InvalidSignal(index as u32));
             }
@@ -759,87 +904,88 @@ impl<'a> SceneGraphView<'a> {
             }
         }
 
-        // Every dependency chain is walked once; a gray node is a cycle.
-        let mut colors = vec![0_u8; self.signal_count];
+        // Signal edges form a functional graph (at most one source per signal).
+        // Floyd's cycle detector keeps validation allocation-free. The trade-off
+        // is quadratic worst-case time for a long acyclic dependency chain.
+        let next_signal = |index: usize| -> Result<Option<usize>, SgbinError> {
+            let offset = self.signal_offset + index * SIGNAL_RECORD_BYTES;
+            if get_u16(self.bytes(), offset)? == 0 {
+                return Ok(None);
+            }
+            let source = get_u32(self.bytes(), offset + 4)?;
+            Ok((source != NO_INDEX).then_some(source as usize))
+        };
         for start in 0..self.signal_count {
-            if colors[start] != 0 {
-                continue;
-            }
-            let mut path = Vec::new();
-            let mut cursor = start;
+            let mut slow = Some(start);
+            let mut fast = Some(start);
             loop {
-                if colors[cursor] == 1 {
-                    return Err(SgbinError::SignalCycle);
+                slow = match slow { Some(index) => next_signal(index)?, None => None };
+                fast = match fast {
+                    Some(index) => match next_signal(index)? {
+                        Some(next) => next_signal(next)?,
+                        None => None,
+                    },
+                    None => None,
+                };
+                match (slow, fast) {
+                    (Some(left), Some(right)) if left == right => return Err(SgbinError::SignalCycle),
+                    (Some(_), Some(_)) => {},
+                    _ => break,
                 }
-                if colors[cursor] == 2 {
-                    break;
-                }
-                colors[cursor] = 1;
-                path.push(cursor);
-                let offset = self.signal_offset + cursor * SIGNAL_RECORD_BYTES;
-                if get_u16(self.bytes(), offset)? == 0 {
-                    break;
-                }
-                let source = get_u32(self.bytes(), offset + 4)?;
-                if source == NO_INDEX {
-                    break;
-                }
-                cursor = source as usize;
-            }
-            for index in path {
-                colors[index] = 2;
             }
         }
         Ok(())
     }
 
     fn validate_properties(&self) -> Result<(), SgbinError> {
-        let mut keys_per_node: Vec<HashSet<String>> =
-            (0..self.node_count).map(|_| HashSet::new()).collect();
-        let mut used = vec![false; self.prop_count];
+        // The writer stores property ranges consecutively in preorder. Requiring
+        // that exact partition proves coverage and disjointness without a bitmap.
+        let mut expected_start = 0usize;
         for node_index in 0..self.node_count {
             let node = self.node(node_index)?;
             let start = node.prop_start as usize;
-            let end = start
-                .checked_add(node.prop_count as usize)
-                .ok_or(SgbinError::Overflow)?;
-            if end > self.prop_count {
+            let end = start.checked_add(node.prop_count as usize).ok_or(SgbinError::Overflow)?;
+            if start != expected_start || end > self.prop_count {
                 return Err(SgbinError::InvalidPropertyRange);
             }
             for property_index in start..end {
-                if used[property_index] {
-                    return Err(SgbinError::InvalidPropertyRange);
-                }
-                used[property_index] = true;
-                let offset = self.prop_offset + property_index * PROP_RECORD_BYTES;
+                let offset = self.prop_offset
+                    .checked_add(property_index.checked_mul(PROP_RECORD_BYTES).ok_or(SgbinError::Overflow)?)
+                    .ok_or(SgbinError::Overflow)?;
                 let key_offset = get_u32(self.bytes(), offset)?;
                 let key = self.string_at(key_offset)?;
-                if key.is_empty() || !keys_per_node[node_index].insert(key.to_owned()) {
+                if key.is_empty() {
                     return Err(SgbinError::InvalidPropertyKey {
                         node: node.stable_node_id,
-                        key: key.to_owned(),
+                        key: String::new(),
                     });
+                }
+                for previous in start..property_index {
+                    let previous_offset = self.prop_offset
+                        .checked_add(previous.checked_mul(PROP_RECORD_BYTES).ok_or(SgbinError::Overflow)?)
+                        .ok_or(SgbinError::Overflow)?;
+                    let previous_key = self.string_at(get_u32(self.bytes(), previous_offset)?)?;
+                    if previous_key == key {
+                        return Err(SgbinError::InvalidPropertyKey {
+                            node: node.stable_node_id,
+                            key: key.to_owned(),
+                        });
+                    }
                 }
                 if get_u16(self.bytes(), offset + 6)? != 0 {
                     return Err(SgbinError::NonZeroReserved("PropTable flags"));
                 }
-
-                let value = self.decode_property(property_index)?;
-                match value {
+                match self.decode_property(property_index)? {
                     SgbinValueRef::F32(value)
                     | SgbinValueRef::LengthU(value)
                     | SgbinValueRef::PercentF32(value)
-                    | SgbinValueRef::AngleRadF32(value)
-                        if !value.is_finite() =>
-                    {
+                    | SgbinValueRef::AngleRadF32(value) if !value.is_finite() => {
                         return Err(SgbinError::InvalidPropertyValue {
                             node: node_index as u32,
                             property: property_index as u32,
                         });
                     },
-                    SgbinValueRef::GridTrackFrF32(value)
-                        if !value.is_finite() || value < 0.0 =>
-                    {
+                    SgbinValueRef::GridTrackFrF32(value) if !value.is_finite() || value < 0.0 => {
                         return Err(SgbinError::InvalidPropertyValue {
                             node: node_index as u32,
                             property: property_index as u32,
@@ -854,18 +1000,15 @@ impl<'a> SceneGraphView<'a> {
                     _ => {},
                 }
             }
+            expected_start = end;
         }
-        if used.iter().any(|entry| !entry) {
+        if expected_start != self.prop_count {
             return Err(SgbinError::InvalidPropertyRange);
         }
         Ok(())
     }
 
     fn validate_nodes(&self) -> Result<(), SgbinError> {
-        let mut stable_ids = HashSet::with_capacity(self.node_count);
-        let mut parents = vec![0_u8; self.node_count];
-        let mut subtree_nodes = vec![0_usize; self.node_count];
-
         for index in 0..self.node_count {
             let offset = self.node_offset + index * NODE_RECORD_BYTES;
             NodeKind::try_from(get_u16(self.bytes(), offset)?)?;
@@ -873,62 +1016,56 @@ impl<'a> SceneGraphView<'a> {
                 return Err(SgbinError::NonZeroReserved("NodeArena flags"));
             }
             let stable_id = get_u32(self.bytes(), offset + 4)?;
-            if stable_id == 0 || !stable_ids.insert(stable_id) {
+            if stable_id == 0 {
                 return Err(SgbinError::InvalidStableNodeId(stable_id));
             }
-            if self.bytes()[offset + 26..offset + 32]
-                .iter()
-                .any(|byte| *byte != 0)
-            {
+            for previous in 0..index {
+                if get_u32(self.bytes(), self.node_offset + previous * NODE_RECORD_BYTES + 4)? == stable_id {
+                    return Err(SgbinError::InvalidStableNodeId(stable_id));
+                }
+            }
+            if self.bytes()[offset + 26..offset + 32].iter().any(|byte| *byte != 0) {
                 return Err(SgbinError::NonZeroReserved("NodeArena record"));
             }
         }
 
-        for index in (0..self.node_count).rev() {
+        // Preorder subtree sizes form a complete partition of NodeArena. Walking
+        // child/sibling links with scalar cursors detects cycles, reused children,
+        // and gaps without allocating traversal stacks or parent bitmaps.
+        for index in 0..self.node_count {
             let record = self.node(index)?;
-            let children = self.children(index)?;
-            let mut count = 1_usize;
-            let mut expected = index + 1;
-            for child in children {
-                let child_index = child as usize;
-                if child_index != expected || child_index >= self.node_count {
+            let mut child = record.first_child_index;
+            let mut expected_child = index.checked_add(1).ok_or(SgbinError::Overflow)?;
+            let mut subtree_nodes = 1usize;
+            while let Some(child_index) = child {
+                let child_index = child_index as usize;
+                if child_index != expected_child || child_index >= self.node_count {
                     return Err(SgbinError::InvalidNodeTopology);
                 }
-                parents[child_index] = parents[child_index]
-                    .checked_add(1)
-                    .ok_or(SgbinError::Overflow)?;
-                count = count
-                    .checked_add(subtree_nodes[child_index])
-                    .ok_or(SgbinError::Overflow)?;
-                expected = child_index
-                    .checked_add(subtree_nodes[child_index])
-                    .ok_or(SgbinError::Overflow)?;
+                let child_record = self.node(child_index)?;
+                let child_bytes = child_record.subtree_bytes as usize;
+                if child_bytes < NODE_RECORD_BYTES || child_bytes % NODE_RECORD_BYTES != 0 {
+                    return Err(SgbinError::InvalidSubtreeSize);
+                }
+                let child_nodes = child_bytes / NODE_RECORD_BYTES;
+                subtree_nodes = subtree_nodes.checked_add(child_nodes).ok_or(SgbinError::Overflow)?;
+                expected_child = child_index.checked_add(child_nodes).ok_or(SgbinError::Overflow)?;
+                if expected_child > self.node_count {
+                    return Err(SgbinError::InvalidSubtreeSize);
+                }
+                child = child_record.next_sibling_index;
             }
-            let expected_bytes = count
-                .checked_mul(NODE_RECORD_BYTES)
-                .ok_or(SgbinError::Overflow)?;
-            if record.subtree_bytes as usize != expected_bytes
-                || expected_bytes > self.node_count * NODE_RECORD_BYTES
-            {
+            let expected_bytes = subtree_nodes.checked_mul(NODE_RECORD_BYTES).ok_or(SgbinError::Overflow)?;
+            if record.subtree_bytes as usize != expected_bytes || expected_bytes > self.node_count * NODE_RECORD_BYTES {
                 return Err(SgbinError::InvalidSubtreeSize);
             }
-            subtree_nodes[index] = count;
         }
 
-        if parents[0] != 0
-            || parents.iter().skip(1).any(|parent_count| *parent_count != 1)
-            || subtree_nodes[0] != self.node_count
-            || self.node(0)?.kind != NodeKind::Root
+        if self.node(0)?.kind != NodeKind::Root
+            || self.node(0)?.next_sibling_index.is_some()
+            || self.node(0)?.subtree_bytes as usize != self.node_count * NODE_RECORD_BYTES
         {
             return Err(SgbinError::InvalidNodeTopology);
-        }
-
-        for index in 0..self.node_count {
-            if let Some(next) = self.node(index)?.next_sibling_index {
-                if next as usize <= index || next as usize >= self.node_count {
-                    return Err(SgbinError::InvalidNodeTopology);
-                }
-            }
         }
         Ok(())
     }
@@ -957,15 +1094,13 @@ fn parse_string_table(
     bytes: &[u8],
     offset: usize,
     length: usize,
-) -> Result<Vec<(u32, u32, u32)>, SgbinError> {
+) -> Result<(), SgbinError> {
     let end = checked_add(offset, length)?;
     let mut cursor = offset;
-    let mut entries = Vec::new();
     while cursor < end {
         if end - cursor < 4 {
             return Err(SgbinError::InvalidStringTable);
         }
-        let relative = u32_from(cursor - offset)?;
         let byte_length = get_u32(bytes, cursor)? as usize;
         let data_start = checked_add(cursor, 4)?;
         let data_end = checked_add(data_start, byte_length)?;
@@ -973,12 +1108,8 @@ fn parse_string_table(
             return Err(SgbinError::InvalidStringTable);
         }
         std::str::from_utf8(
-            bytes
-                .get(data_start..data_end)
-                .ok_or(SgbinError::InvalidStringTable)?,
-        )
-        .map_err(|_| SgbinError::InvalidUtf8)?;
-        entries.push((relative, u32_from(data_start)?, u32_from(byte_length)?));
+            bytes.get(data_start..data_end).ok_or(SgbinError::InvalidStringTable)?,
+        ).map_err(|_| SgbinError::InvalidUtf8)?;
         let next = align_up(data_end, 4)?;
         if next > end || bytes[data_end..next].iter().any(|byte| *byte != 0) {
             return Err(SgbinError::InvalidStringTable);
@@ -988,7 +1119,7 @@ fn parse_string_table(
     if cursor != end {
         return Err(SgbinError::InvalidStringTable);
     }
-    Ok(entries)
+    Ok(())
 }
 
 fn decode_optional_index(value: u32) -> Option<u32> {
