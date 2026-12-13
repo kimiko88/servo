@@ -9435,6 +9435,7 @@ dependencies = [
  "atomic_refcell",
  "backtrace",
  "base64 0.23.1",
+ "blake3",
  "bitflags 2.13.2",
  "brotli",
  "buf-read-ext",
