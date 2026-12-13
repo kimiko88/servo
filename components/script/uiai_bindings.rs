@@ -1198,3 +1198,53 @@ mod tests {
         );
     }
 }
+
+
+#[cfg(test)]
+mod cached_scene_mmap_tests {
+    use super::open_verified_mmap_scene;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn cached_scene_mapping_checks_digest_and_sgbin_structure() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock should be after Unix epoch")
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "servo-uiai-cache-mmap-{}-{unique}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&directory).expect("create isolated test directory");
+
+        let path = directory.join("snapshot.sgbin");
+        let document = uiai_engine::ResolvedDocument::new();
+        let bytes = document.write_sgbin().expect("serialize valid fixture");
+        fs::write(&path, &bytes).expect("write fixture");
+        let checksum = *blake3::hash(&bytes).as_bytes();
+
+        let mapped = open_verified_mmap_scene(&path, checksum)
+            .expect("mapping operation")
+            .expect("valid content-addressed SGBIN should map");
+        assert_eq!(mapped.node_count(), 1);
+        drop(mapped);
+
+        assert!(
+            open_verified_mmap_scene(&path, [0; 32])
+                .expect("checksum mismatch is a cache miss")
+                .is_none()
+        );
+
+        let malformed = directory.join("malformed.sgbin");
+        fs::write(&malformed, b"not-sgbin").expect("write malformed fixture");
+        let malformed_checksum = *blake3::hash(b"not-sgbin").as_bytes();
+        assert!(
+            open_verified_mmap_scene(&malformed, malformed_checksum)
+                .expect("invalid SGBIN is a cache miss")
+                .is_none()
+        );
+
+        let _ = fs::remove_dir_all(directory);
+    }
+}
